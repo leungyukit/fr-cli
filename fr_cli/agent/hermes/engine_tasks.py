@@ -47,11 +47,14 @@ class HermesEngineTaskMixin:
                 print(f"{YELLOW}[!] 即将创建 autonomous 任务:{RESET}")
                 print(f"   描述: {description[:80]}")
                 print(f"   {RED}该任务将自动执行系统级操作(shell/exec/邮件/MCP 等),不再逐条询问。{RESET}")
-                try:
-                    c = input(f"{YELLOW}是否确认授权? [y/N]: {RESET}").strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    c = "n"
-                if c in ("y", "yes"):
+                # v2.8.15:统一方向键选择（此前是敲 y/N）
+                from fr_cli.security.interactive import ask_choice
+                c = ask_choice(
+                    "是否确认授权?",
+                    [("y", "授权"), ("n", "不授权")],
+                    default_index=1,
+                )
+                if c == "y":
                     user_confirmed_at = time.time()
                     print(f"{GREEN}[OK] 已授权,任务将在后台以 autonomous 模式执行。{RESET}")
                 else:

@@ -1,5 +1,5 @@
 """
-注册表分组：Agent 分身 / 数据卷轴 / MCP / 快速工具
+注册表分组：Agent 实例 / 数据表 / MCP / 快速工具
 - agent_create / agent_run / agent_call
 - read_excel / read_csv
 - mcp_list / mcp_call
@@ -11,7 +11,7 @@ from fr_cli.ui.ui import GREEN, RED, RESET
 from fr_cli.core.result import Result
 
 
-# ============== Agent 分身 ==============
+# ============== Agent 实例 ==============
 
 def _make_compat_state(deps):
     """将 SimpleNamespace deps 包装为兼容 AppState 的对象，供 Agent executor 使用"""
@@ -27,7 +27,7 @@ def _make_compat_state(deps):
 @register(
     name="agent_create",
     triggers=["创建Agent", "新建Agent", "生成Agent", "create agent", "new agent"],
-    description="根据需求自动生成 Agent 分身",
+    description="根据需求自动生成 Agent 实例",
     params={"name": str, "description": str},
     security="sec_create_agent",
     aliases=["/agent_create"],
@@ -77,7 +77,7 @@ def _agent_call(deps, **kwargs):
     return Result.from_tuple(result, err)
 
 
-# ============== 数据卷轴 ==============
+# ============== 数据表 ==============
 
 @register(
     name="read_excel",

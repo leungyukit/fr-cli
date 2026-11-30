@@ -4,7 +4,7 @@ HTTP 服务公共基类 —— 统一 fr-cli 三套 HTTP 服务的骨架、鉴�
 背景
 ----
 fr-cli 此前有三套各自为政的 HTTP 服务，骨架重复且行为不一致：
-- fr_cli/agent/server.py       Agent 分身对外 REST API（{"result","error"} 包裹，单线程）
+- fr_cli/agent/server.py       Agent 实例对外 REST API（{"result","error"} 包裹，单线程）
 - fr_cli/agent/hermes_api.py   Hermes 后台任务 API（扁平 JSON，GET 曾完全免鉴权）
 - fr_cli/web/console/handler.py Web 控制台（{"ok","data"} 包裹，静态资源路径指向不存在目录）
 

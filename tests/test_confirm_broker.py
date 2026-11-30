@@ -53,22 +53,31 @@ def _wait_pending(timeout=2.0):
 
 
 class TestBrokerDisabled:
-    """中转站关闭时行为完全不变"""
+    """中转站关闭时：主线程走方向键选择，非交互环境自动拒绝"""
 
-    def test_uses_raw_input(self):
-        with patch("builtins.input", return_value="y"):
-            ok, s, f = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
-        assert ok is True
+    def test_main_thread_does_not_read_stdin(self):
+        """确认**彻底不读 stdin** —— 裸 ``input()`` 那条路已经没有了。
 
-    def test_deny_via_raw_input(self):
-        with patch("builtins.input", return_value="n"):
+        v2.8.15 起所有"让用户选"都走方向键选择器；没有方向键可按的环境
+        （批处理 / HTTP / bot / CI）自动按拒绝处理（fail-closed）。
+        """
+        with patch("builtins.input", return_value="y") as m:
+            ok, _s, _f = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
+        assert not m.called, "确认不该读 stdin —— 会与输入框抢 fd"
+        assert ok is False
+
+    def test_deny_via_non_interactive(self):
+        with patch("builtins.input", return_value="y") as m:
             ok, _, _ = ask("sec_exec", "rm -rf /", "zh", {}, {}, {})
         assert ok is False
+        assert not m.called
 
     def test_empty_input_is_deny(self):
-        with patch("builtins.input", return_value=""):
+        """无论 input() 返回什么，非交互环境一律拒绝"""
+        with patch("builtins.input", return_value="") as m:
             ok, _, _ = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
         assert ok is False
+        assert not m.called
 
 
 class TestBrokerPath:
@@ -146,13 +155,19 @@ class TestBrokerPath:
         assert result["ok"] is True
         assert result["f"].get("sec_read") is True
 
-    def test_main_thread_still_uses_raw_input(self):
-        """主线程自己发起确认 → 仍走裸 input()（走中转站会自己等自己）"""
+    def test_main_thread_does_not_use_broker(self):
+        """主线程自己发起确认 → 不走中转站（会自己等自己）
+
+        v2.8.15：主线程改为走方向键选择器（非交互环境自动取消），
+        仍然**不碰 stdin** —— 裸 ``input()`` 那条路已经彻底没有了。
+        """
         BROKER.enable()
         with patch("builtins.input", return_value="y") as m:
             ok, _s, _f = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
-        assert ok is True
-        assert m.called, "主线程不应该走中转站"
+        assert not m.called, "确认不该读 stdin"
+        assert not BROKER.has_pending(), "主线程不应该走中转站"
+        # pytest 里没有 TTY → 没有方向键可按 → 自动取消 → 拒绝（fail-closed）
+        assert ok is False
 
     def test_timeout_denies(self):
         """超时按拒绝处理（fail-closed）"""

@@ -9,7 +9,7 @@
 | **macOS** | `fr-cli-installer` | 右键 → 打开，按提示完成安装 |
 | **Windows** | `fr-cli-installer.exe` | 双击运行，按提示完成安装 |
 
-> 安装程序会自动检测 Python、创建虚拟环境、安装依赖、生成 `fr-cli` 启动器。
+> 安装程序会自动检测 Python、创建虚拟环境、安装依赖、生成 `frcli` 启动器。
 
 ### 方式二：命令行安装（高级用户）
 
@@ -24,21 +24,21 @@ python fr-cli-install
 
 ## 使用
 
-安装完成后，在 release 目录下会生成 `fr-cli` 启动器：
+安装完成后，在 release 目录下会生成 `frcli` 启动器：
 
 ```bash
 # 直接运行
-./fr-cli
+./frcli
 
 # 添加到 PATH 后全局使用（推荐）
 export PATH="$(pwd):$PATH"
-fr-cli
+frcli
 ```
 
 ## 快速上手
 
 ```bash
-fr-cli
+frcli
 
 # 与 AI 对话，描述需求即可自动调用工具
 >>> 搜索 Python 最新特性并保存到文件
@@ -70,7 +70,7 @@ fr-cli
 
 ```bash
 pip install fr_cli-2.1.0-py3-none-any.whl
-fr-cli
+frcli
 ```
 
 ## 卸载
@@ -93,9 +93,9 @@ fr-cli
 **Q: macOS 提示 "无法打开，因为无法验证开发者"？**
 A: 右键点击 `fr-cli-installer`，选择 "打开"，然后在弹出的对话框中再次点击 "打开"。
 
-**Q: 安装后输入 fr-cli 提示命令不存在？**
+**Q: 安装后输入 frcli 提示命令不存在？**
 A: 
-- macOS/Linux: 将 release 目录添加到 PATH，或使用完整路径 `./fr-cli` 运行
+- macOS/Linux: 将 release 目录添加到 PATH，或使用完整路径 `./frcli` 运行
 - Windows: 打开新的命令提示符窗口再试，或双击 `fr-cli.bat` 运行
 
 **Q: 需要联网吗？**

@@ -4,8 +4,8 @@
 策略:
 - 检查 ~/.fr_cli/sessions/auto/ 下的最新会话
 - 如果最后一条消息距离现在 < 24 小时,提示用户是否继续
-- 用户选择:
-  - y / 回车:加载最后 N 条消息到 messages
+- 用户选择（v2.8.15 起统一**方向键**）:
+  - y:加载最后 N 条消息到 messages
   - n:跳过,开始新会话
   - s:完整列出最近会话选一条
 """
@@ -17,6 +17,13 @@ from fr_cli.conf.paths import SESSIONS_AUTO_DIR
 
 RESUME_WINDOW_SECONDS = 24 * 3600  # 24h 内提示
 DEFAULT_LOAD_TURNS = 5  # 默认加载最近 5 轮(10 条)
+
+#: 三个固定选项 [(value, 中文标签, 英文标签), ...]
+RESUME_CHOICES = (
+    ("y", "继续上次会话", "resume previous session"),
+    ("n", "开始新会话", "start a new session"),
+    ("s", "选择其他会话", "pick another session"),
+)
 
 
 def find_latest_auto_session() -> Optional[Dict[str, Any]]:
@@ -77,18 +84,14 @@ def format_resume_prompt(session_info: Dict[str, Any], lang: str = "zh") -> str:
             f"  文件: {filename}\n"
             f"  时间: {age_text}\n"
             f"  消息: {msg_count} 条\n"
-            f"\n{GREEN}y{WHITE}/回车{RESET} = 继续上次会话(加载最近 {DEFAULT_LOAD_TURNS} 轮)\n"
-            f"{YELLOW}n{WHITE}     = 开始新会话\n"
-            f"{BLUE}s{WHITE}     = 选择其他会话"
+            f"\n{DIM}选项见下方：↑↓ 选择，Enter 确认{RESET}"
         )
     return (
         f"\n{CYAN_BOLD}Previous session detected{RESET}\n"
         f"  File: {filename}\n"
         f"  Time: {age_text}\n"
         f"  Messages: {msg_count}\n"
-        f"\n{GREEN}y{WHITE}/Enter{RESET} = resume (load last {DEFAULT_LOAD_TURNS} turns)\n"
-        f"{YELLOW}n{WHITE}      = new session\n"
-        f"{BLUE}s{WHITE}      = select other session"
+        f"\n{DIM}Options below: ↑↓ to move, Enter to confirm{RESET}"
     )
 
 
@@ -106,33 +109,49 @@ def load_last_n_turns(messages: List[Dict[str, Any]], n_turns: int = DEFAULT_LOA
     return conv_msgs[start:]
 
 
-def ask_resume_choice(prompt_input=None) -> Optional[str]:
-    """询问用户选择
+def ask_resume_choice(asker=None, lang: str = "zh") -> Optional[str]:
+    """询问用户选择 —— **统一方向键**（v2.8.15）
+
+    三个固定选项（继续 / 新会话 / 选其他会话）。此前是裸 ``input()`` 敲
+    ``[y/n/s]`` —— 与项目其余部分的方向键交互不一致，用户得先记住该敲哪个键。
+
+    现在走统一入口 :func:`fr_cli.security.interactive.ask_choice`：
+    ↑↓ 移动 + Enter 确认 + Esc 取消；非交互环境自动取消（fail-closed）。
 
     Args:
-        prompt_input: 可注入的 input 函数(测试用)
+        asker: 可注入的选择函数（测试用）；默认走统一入口 ``ask_choice``
+        lang: 界面语言
 
     Returns:
-        'y' / 'n' / 's' / None(EOF)
+        str | None: 'y' / 'n' / 's'；取消 / 非交互返回 None
     """
-    prompt_fn = prompt_input or input
+    if asker is None:
+        from fr_cli.security.interactive import ask_choice
+        asker = ask_choice
+
+    is_zh = lang != "en"
+    choices = [
+        (value, zh_label if is_zh else en_label)
+        for value, zh_label, en_label in RESUME_CHOICES
+    ]
+    desc = "检测到上次会话，要继续吗？" if is_zh else "Previous session detected — resume?"
     try:
-        choice = prompt_fn("  选择 [y/n/s] > ").strip().lower()
-        return choice or "y"  # 回车 = y
+        value = asker(desc, choices, lang=lang, default_index=0)
     except (EOFError, KeyboardInterrupt):
         return None
+    if value is None:
+        return None
+    value = str(value).strip().lower()
+    return value if value in ("y", "n", "s") else None
 
 
 # ANSI color shortcuts(避免循环 import)
 try:
-    from fr_cli.ui.ui import RESET, BOLD, GREEN, YELLOW, BLUE, CYAN, WHITE
+    from fr_cli.ui.ui import RESET, BOLD, DIM, CYAN
     CYAN_BOLD = f"{CYAN}{BOLD}"
 except ImportError:
     RESET = "\033[0m"
     BOLD = "\033[1m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    BLUE = "\033[34m"
+    DIM = "\033[2m"
     CYAN = "\033[36m"
-    WHITE = "\033[37m"
     CYAN_BOLD = f"{CYAN}{BOLD}"

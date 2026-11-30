@@ -8,9 +8,19 @@ v2.4.4 行为变更：
 """
 import os
 import threading
-from fr_cli.ui.ui import RED, BOLD, YELLOW, CYAN, DIM, RESET, print_styled, use_color
+from fr_cli.ui.ui import RED, BOLD, YELLOW, DIM, RESET, print_styled
 from fr_cli.lang.i18n import T
 from fr_cli.conf.config import save_config
+
+
+def _ask_choice(desc, choices, lang: str = "zh", default_index: int = 0):
+    """薄封装：统一的方向键选择入口。
+
+    单独包一层是为了让测试可以 patch ``fr_cli.security.security._ask_choice``
+    来模拟用户选择，而不必真的去驱动终端。
+    """
+    from fr_cli.security.interactive import ask_choice
+    return ask_choice(desc, choices, lang=lang, default_index=default_index)
 
 #: 安全确认的**全局互斥锁**（v2.8.7 P2-3）。
 #:
@@ -31,6 +41,22 @@ def clear_all_auto_confirm(config):
     if "auto_confirm_forever" in config:
         del config["auto_confirm_forever"]
     save_config(config)
+
+
+def confirm_lock():
+    """全局确认锁 —— 同一时刻只允许一个确认问句。
+
+    并行工具调用（【并行调用】标记路径 / 原生 function calling 多 tool_calls）
+    会在多个线程里同时走到确认。用户的答案若落到另一个工具上
+    （"允许装包"被当成"允许执行命令"），这是安全问题，不只是显示问题。
+
+    「是/否」型确认（``security/interactive.py::ask_yes_no``）也用这把锁 ——
+    两套确认通道并存，必须共用一把，否则仍会串台。
+
+    Returns:
+        上下文管理器（RLock）
+    """
+    return _CONFIRM_LOCK
 
 
 def ask(k, d, l, fconfirm, sconfirm, config):
@@ -90,56 +116,60 @@ def ask(k, d, l, fconfirm, sconfirm, config):
 
         print_styled(f"\n{RED}{BOLD}{T('sec_title', l)}{RESET}")
         print_styled(f"{YELLOW}  >> {T(k, l)}: {d}{RESET}")
-        if not use_broker:
-            # 非交互（批处理 / HTTP 服务 / bot）：没有方向键可按 ——
-            # 这一行是**唯一**的选项说明，必须打印。
-            print_styled(f"    {CYAN}{T('sec_opt_y', l)}  {T('sec_opt_a', l)}  {T('sec_opt_f', l)}  {T('sec_opt_n', l)}{RESET}")
-        # broker 模式（TUI）：选项由**输入区下方的选择器**渲染（带 ❯ 当前项标记
-        # 与「↑↓ 选择 · Enter 确认」提示）。这里再打印一份旧的 "[Y]仅此 [A]本轮…"
-        # 只会让人分不清哪份才是能操作的 —— 所以不再重复打印选项，只留一行指路。
 
         if use_broker:
+            # broker 模式（TUI）：选项由**输入区下方的选择器**渲染（带 ❯ 当前项标记
+            # 与「↑↓ 选择 · Enter 确认」提示）。这里再打印一份旧的 "[Y]仅此 [A]本轮…"
+            # 只会让人分不清哪份才是能操作的 —— 所以不再重复打印选项，只留一行指路。
             print_styled(f"  {DIM}↳ 选项见输入框下方：↑↓ 选择，Enter 确认{RESET}")
-            while True:
-                c = _wait_confirm(pending)
-                if c is None:
-                    # 超时 / 取消 / 中转站被关闭 —— 按"拒绝"处理（fail-closed）
-                    return False, sconfirm, fconfirm
-                decision = _resolve_answer(c, k, sconfirm, fconfirm, config)
-                if decision is not None:
-                    return decision
-                print_styled(f"  {YELLOW}[!] 请输入 Y/A/F/N 之一{RESET}")
-
-        while True:
-            # input() 提示同理: 代理期不能带转义序列, 退化为纯空格
-            prompt = f"{BOLD} {RESET}" if use_color() else " "
-            try:
-                c = input(prompt).strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                # 非交互 / 用户中断 —— 按"拒绝"处理，不能让整批工具卡死
+            c = _wait_confirm(pending)
+            if c is None:
+                # 超时 / 取消 / 中转站被关闭 —— 按"拒绝"处理（fail-closed）
                 return False, sconfirm, fconfirm
             decision = _resolve_answer(c, k, sconfirm, fconfirm, config)
-            if decision is not None:
-                return decision
-            # 未识别输入：重新提示（保留原 UX）
-            print_styled(f"  {YELLOW}[!] 请输入 Y/A/F/N 之一{RESET}")
+            if decision is None:
+                # 答案无法识别 → 按"拒绝"处理（fail-closed）。
+                #
+                # ⚠️ 这里**不能**像以前那样"重新提示一次"：等待句柄是一次性的
+                # （threading.Event 一旦置位就再也等不到新答案），再 wait 会
+                # **立刻返回同一个答案** → 死循环，REPL 永久卡死。
+                #
+                # 正常路径也到不了这里：选项只有 y/a/f/n 四个，方向键选择器
+                # 投递的永远是选项值；文本通道 deliver_if_confirm 只放行
+                # VALID_ANSWERS。走到这里说明有异常投递 —— 拒绝比死循环安全。
+                return False, sconfirm, fconfirm
+            return decision
+
+        # 主线程 / 非交互 —— v2.8.15：统一走 ask_choice（方向键选择）。
+        #
+        # 此前这里是**裸 input() 敲 Y/A/F/N**，与后台线程的方向键选择器是两套
+        # 操作方式 —— 同一件事，用户得先记住该敲哪个键。现在统一成方向键：
+        #   * 主线程 + 有 REPL 会话 → 复用主会话弹方向键选择器
+        #   * 无方向键可按的环境（批处理 / HTTP / bot）→ 自动拒绝（fail-closed）
+        #
+        # 默认项选"拒绝"（index 3）：高危操作不该默认放行。
+        c = _ask_choice(
+            f"{T(k, l)}: {d}",
+            _confirm_choices(l),
+            lang=l,
+            default_index=3,
+        )
+        decision = _resolve_answer(c, k, sconfirm, fconfirm, config)
+        if decision is None:
+            # 取消（Esc / Ctrl+C / 非交互）—— 按"拒绝"处理（fail-closed）
+            return False, sconfirm, fconfirm
+        return decision
 
 
 def _use_confirm_broker() -> bool:
     """本次确认是否走「主线程代读」通道。
 
-    两条同时满足才走中转站：
-
-    1. 中转站已启用（REPL 有 prompt_toolkit 输入框时才启用）
-    2. 当前**不是**主线程 —— 主线程自己发起确认时（斜杠命令里触发的高危操作）
-       此刻并没有 prompt_toolkit 在读 stdin，裸 ``input()`` 才是对的；
-       走中转站会自己等自己（死锁）。
+    判定口径收口在 ``security/interactive.py::broker_usable``（单一真相源）——
+    「是/否」型确认（``ask_yes_no``）用的是同一套判定。
     """
     try:
-        from fr_cli.security.interactive import BROKER
-        if not BROKER.enabled:
-            return False
-        return threading.current_thread() is not threading.main_thread()
+        from fr_cli.security.interactive import broker_usable
+        return broker_usable()
     except Exception:
         return False
 

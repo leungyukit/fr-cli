@@ -32,10 +32,13 @@ class TestVFSDiffDisplay:
         captured = capsys.readouterr()
         assert result.is_ok()
         output = captured.out
-        assert "覆盖" in output or "Overwrite" in output
+        # v2.8.14: 头部改成"变更摘要"行 —— 动作 + 文件 + 增删行数
+        assert "修改" in output or "Modified" in output
         assert "-old_b" in output
         assert "+new_b" in output
         assert "old_a" in output
+        # 增删行数：改 1 行 = +1 -1
+        assert "+1" in output and "-1" in output
 
     def test_append_shows_preview(self, capsys, tmp_path):
         from fr_cli.weapon.fs import VFS

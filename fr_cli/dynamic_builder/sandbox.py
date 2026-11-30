@@ -62,13 +62,13 @@ import ast
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from typing import Any, Dict, List, Optional
 
+from fr_cli.core.dependency import kill_process_group
 from fr_cli.core.result import Result
 
 __all__ = [
@@ -656,28 +656,12 @@ def run_in_sandbox(name: str, code: str, kwargs: Dict[str, Any], deps,
 
 
 def _kill_process(proc) -> None:
-    """超时/异常时杀掉整个进程组（子进程可能自己 fork 了子进程）。"""
-    if proc is None:
-        return
-    try:
-        if os.name == "posix":
-            pgid = os.getpgid(proc.pid)
-            # 只杀自己新建的进程组 —— 万一 setsid 失败，绝不能误杀父进程所在组
-            if pgid == proc.pid:
-                os.killpg(pgid, signal.SIGKILL)
-            else:
-                proc.kill()
-        else:  # pragma: no cover - Windows
-            proc.kill()
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=5)
-    except Exception:
-        pass
+    """超时/异常时杀掉整个进程组（子进程可能自己 fork 了子进程）。
+
+    实现与依赖安装路径（``core/dependency.py``）**共用同一份** ——
+    进程组杀的逻辑改一处漏一处，会导致行为分叉。
+    """
+    kill_process_group(proc)
 
 
 def _read_tail(path: str, limit: int = 2000) -> str:

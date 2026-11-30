@@ -27,7 +27,7 @@ from fr_cli.conf.paths import (
 
 
 class RAGWatcherManager:
-    """RAG 知识库独立守护进程管理器 —— 知识库主宰
+    """RAG 知识库独立守护进程管理器
     负责在主进程之外独立启动/停止/监控知识库文件监听守护进程。
     守护进程脱离终端运行,用户退出 fr-cli 后仍继续工作。
     """

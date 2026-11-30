@@ -309,8 +309,12 @@ class SwarmEngine:
             lang=getattr(self.state, "lang", "zh"),
             provider=getattr(self.state, "provider", None),
         )
-        if err:
+        if err and not text:
             return f"[汇总失败: {err}]"
+        if err:
+            # **部分成功**：汇总被 token 预算截断 —— 内容保留，但必须标注，
+            # 否则半截汇总会当成完整结论交给用户
+            return f"{text}\n\n[汇总被截断: {err}]"
         return text
 
 

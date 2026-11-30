@@ -1,5 +1,5 @@
 """
-选品经验档案 —— MasterAgent 选品洞察的"洞府"
+选品经验档案 —— MasterAgent 选品洞察的"目录"
 
 把 InsightExtractor 提炼出的规律持久化到磁盘，供：
   1. master_prompt_builder 注入到 system prompt

@@ -69,6 +69,10 @@ def _default_config():
         },
         "banner_enabled": True,
         "splash_enabled": True,
+        # v2.8.14：启动时自动检测 PyPI 新版本（发现新版才提示；选「立即更新」才升）
+        "update_check": True,
+        # v2.8.14：检测节流间隔（小时）—— 0 = 每次启动都查
+        "update_check_interval_hours": 24,
         # v2.8.7(UX):首次启动的"快速上手"卡片是否已展示过
         "onboarding_card_shown": False,
         "splash_cols": 50,
@@ -380,11 +384,16 @@ def init_config(*, force_wizard: bool = False, interactive: bool = None):
         print(f"{YELLOW}╚{'═' * _BW}╝{RESET}")
         print()
 
-        try:
-            enter = input(f"{CYAN}现在进入配置向导? [Y/n]: {RESET}").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            enter = "n"
-        if enter in ("", "y", "yes", "是"):
+        # v2.8.15：确认统一走方向键选择器。
+        # 此刻 REPL 主循环还没启动（没有主 prompt 会话），ask_choice 会**独立开一个
+        # PromptSession** —— stdin 上没有竞争读者，用户照常用 ↑↓ + Enter。
+        from fr_cli.security.interactive import ask_choice
+        enter = ask_choice(
+            "现在进入配置向导?",
+            [("y", "进入"), ("n", "跳过")],
+            default_index=0,
+        )
+        if enter == "y":
             print()
             try:
                 c = run_model_wizard(c, mode="setup")

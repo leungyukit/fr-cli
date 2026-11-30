@@ -1,5 +1,5 @@
 """
-OCR 神通 —— 识别图片与 PDF 中的文字
+OCR 工具 —— 识别图片与 PDF 中的文字
 
 支持：
 - 常见图片格式（PNG/JPG/GIF/BMP/WEBP/TIFF）

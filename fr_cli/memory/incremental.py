@@ -364,6 +364,13 @@ def read_session_full_data(fpath: str) -> Dict[str, Any]:
     try:
         with open(p, "r", encoding="utf-8") as f:
             data = json.load(f)
+        # v2.8.15:msgs 可能是 null / 非 list（损坏文件）—— 归一成 list。
+        # 否则下面 data["messages"].append(...) 会抛 AttributeError（delta 被静默丢弃），
+        # 且调用方拿到的 .get("messages", []) 会是 None 而不是 []。
+        if not isinstance(data, dict):
+            data = {}
+        if not isinstance(data.get("messages"), list):
+            data["messages"] = []
         # 如果是 v2 格式,合并 delta
         if data.get("version") == 2:
             delta_p = p.with_suffix(DELTA_EXT)

@@ -20,15 +20,15 @@ SANDBOX_SECURITY_KEYS = frozenset({
 # 即使在 sandbox_auto 模式下也不会自动放行，仍走 Y/A/F/N 确认流程
 SYSTEM_SECURITY_KEYS = frozenset({
     "sec_shell",         # 任意系统 shell 命令
-    "sec_exec",          # 执行法宝/Agent/动态构建/安装包/远程命令等
+    "sec_exec",          # 执行插件/Agent/动态构建/安装包/远程命令等
     "sec_send_mail",     # 发送邮件
     "sec_read_mail",     # 读取邮件
     "sec_upload_disk",   # 上传到云盘
     "sec_download_disk", # 从云盘下载
-    "sec_mcp_call",      # MCP 外部神通（能力未知）
+    "sec_mcp_call",      # MCP 外部工具（能力未知）
     "sec_open_file",     # 用系统默认程序打开文件
     "sec_launch_app",    # 启动本地应用
-    "sec_create_agent",  # 创建 Agent 分身
+    "sec_create_agent",  # 创建 Agent 实例
     "sec_update",        # 程序自更新
     "sec_mount",         # 添加 allowed_dirs，扩大沙盒边界
     "sec_set_key",       # 修改 API Key

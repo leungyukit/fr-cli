@@ -152,11 +152,11 @@ fr-cli/
 │   │   └── security.py         # 四阶安全确认引擎（Y/A/F/N）
 │   ├── ui/
 │   │   ├── ui.py               # 终端颜色常量、清屏、显示宽度计算、启动动画
-│   │   ├── prompt/             # prompt_toolkit TUI 输入（拆包：status/completer/tui/fallback）
+│   │   ├── prompt/             # prompt_toolkit TUI 输入（拆包：status/completer/tui/fallback/keys）
 │   │   ├── banner.py           # 启动 banner
-│   │   ├── hanli.py            # 韩立角色 ASCII 字符画启动画面（半块真彩色）
 │   │   ├── syntax.py           # 轻量代码语法高亮（零依赖，代码块着色）
-│   │   └── markdown_stream.py   # 流式 Markdown → ANSI 终端渲染器
+│   │   ├── markdown_stream.py   # 流式 Markdown → ANSI 终端渲染器
+│   │   └── tool_fold.py        # 工具调用折叠（长参数换摘要行，Ctrl+O 可展开）
 │   └── weapon/                 # 武器库/扩展子系统
 │       ├── cron.py             # 定时任务（CronManager 类，threading.Timer；默认管理器是唯一真相源，stop()/stop_all() 收计时器）
 │       ├── disk.py             # 云盘适配器
@@ -195,30 +195,51 @@ fr-cli/
 
 ## 如何运行
 
+### 命令名：`frcli`（`fr-cli` 保留为兼容别名）
+
+v2.8.14 起启动命令改为 **`frcli`**（不带连字符）。
+
+⚠️ **仓库里有一堆长得一样但含义完全不同的 `fr-cli`** —— 改之前必须分清：
+
+| 名字 | 是什么 | 状态 |
+|---|---|---|
+| `frcli` | **启动命令**（console script） | ✅ 准 |
+| `fr-cli` | 同一入口的**兼容别名** | ✅ 保留 —— 2.8.13 及更早的用户脚本里写的是它，别让它们突然 `command not found` |
+| `fr-cli`（PyPI 包名） | `pip install fr-cli` | ✅ **不变** —— 改了会破坏所有老用户的升级路径，还要去 PyPI 抢新名字 |
+| `.fr-cli/`（项目配置目录） | 项目级 persona / agents / config | ✅ **不变** —— 改了用户已有的项目目录就找不到了 |
+| `--fr-cli-daemon-home` | 守护进程归属标记（**进程间协议**） | ✅ **不变** —— 改了新旧 daemon 无法互认，会起一堆孤儿进程 |
+
+**只有「用户在终端敲的那个词」改了**。品牌名、PyPI 包名、协议 flag 是另外
+三套东西 —— 动它们破坏的是兼容性，不只是改个显示。
+
+涉及改动的地方：`pyproject.toml` 的 `[project.scripts]`（两个入口都注册）、
+`main.py` 的 `prog=` / usage 文本 / 终端标题、`release/fr-cli-install.{sh,bat}`
+生成的启动器（`frcli` 为主 + `fr-cli` 别名）。
+
 ### 开发模式
 
 ```bash
 pip install -e .
-fr-cli
+frcli
 ```
 
 ### 批处理 / 非交互模式
 
 ```bash
 # 执行单条 slash 命令后退出
-fr-cli -c "/model current"
-fr-cli -c "/ls"
+frcli -c "/model current"
+frcli -c "/ls"
 
 # 单次 AI 对话后退出
-fr-cli "请总结 README.md"
-fr-cli -p "Python 如何读取 JSON？"
+frcli "请总结 README.md"
+frcli -p "Python 如何读取 JSON？"
 
 # 从文件或标准输入读取提示词
-cat article.txt | fr-cli -s
-fr-cli -f prompt.txt
+cat article.txt | frcli -s
+frcli -f prompt.txt
 
 # 静默模式（跳过启动 banner）
-fr-cli -q -c "/model current"
+frcli -q -c "/model current"
 ```
 
 ### 测试
@@ -383,6 +404,40 @@ main.py
 >
 > 回归测试：`tests/test_reasoning_separation.py`。
 
+### 推理模型：token 预算耗尽与截断可见性（v2.8.14）
+
+思考与答案**共享** `max_tokens` 预算。预算不够时思考把额度用光，**答案通道一个字
+都吐不出来**（实测 stepfun step-5：reasoning 7131 字符、content **0 字符**、
+`finish_reason=length`）。旧实现无条件兜底 `text = reasoning_text` —— 把整段
+**思考**当答案输出。
+
+现在按**协议层信号**处理（`finish_reason` 是区分"思考"与"答案"的唯一可靠依据）：
+
+| 位置 | 职责 |
+|---|---|
+| `core/llm/base.py::_yield_chunks` | 采集并透出 `finish_reason`（只在存在时加，chunk 形状不变） |
+| `core/llm/completion.py::_with_budget_retry` | `length` → `max_tokens` 翻倍重试（`起始 → ×2 → ×2`，起始 4096 时即 4096 → 8192 → 16384；上限 32768） |
+| `core/stream.py::stream_cnt` | 同上；重试时抑制重复显示思考 |
+
+**三态返回契约**（`complete_text_ex` → `(内容, 错误, usage)`）：
+
+| 内容 | 错误 | 含义 |
+|---|---|---|
+| 有 | None | 完全成功 |
+| None | 有 | 彻底失败（没拿到任何内容） |
+| **有** | **有** | **部分成功** —— 内容被截断，`内容` 是**不完整**的答案 |
+
+> ⚠️ **调用方必须同时看内容与错误**：只看错误会丢掉已产出的内容，
+> 只看内容会把半截答案当成完整答案交给用户。
+> 团队聚合 / 蜂群汇总（`agent/team.py::_aggregate`、`agent/swarm.py`）已按此
+> 适配：被截断的结果**保留内容并标注**"可能不完整"。
+
+**流式路径的半截答案**：终端打一行黄色告警，返回文本末尾追加标注
+（headless / bot 看不到终端告警）。**不重试** —— 内容已经打在屏幕上了，
+重跑会把同一段再来一遍。
+
+> 回归测试：`tests/test_reasoning_budget.py`、`tests/test_agent_team.py::TestTruncationVisibility`。
+
 ### 流式期间可交互（steering）
 
 主循环是"输入 → 交给后台线程 → 立刻回到输入框"，所以**AI 生成期间输入框一直可用**。
@@ -391,11 +446,11 @@ main.py
 | 用户动作 | 语义 | 落地 |
 |---|---|---|
 | Enter | **下一轮**独立对话 | 排进 `repl/queue.py` 的对话队列，当前轮结束后才开始 |
-| **Ctrl+S** | **当前轮**的追加指令 | `core/steering.py` 暂存 → 本轮内注入历史 → 模型带着新指令再答一次 |
+| **Shift+Enter** / **Ctrl+S** | **当前轮**的追加指令 | `core/steering.py` 暂存 → 本轮内注入历史 → 模型带着新指令再答一次 |
 | Ctrl+C（生成中） | 只打断流式输出，**保留草稿** | `core/stream.py::request_interrupt()` |
 | Ctrl+C（空闲） | 清空输入行 | `event.current_buffer.reset()` |
 
-**为什么 Ctrl+S 不打断当前生成**：kimi-cli 的 steering 语义是"把新指令插进正在跑的这一轮"，
+**为什么转向不打断当前生成**：kimi-cli 的 steering 语义是"把新指令插进正在跑的这一轮"，
 模型下一次思考时能看到它 —— 打断会丢掉已经生成的内容，对"补充一条约束"是净损失。
 
 **注入点覆盖两条执行路径**：
@@ -410,7 +465,115 @@ main.py
 底部状态栏的 toolbar 回调驱动（生成期间 spinner 每 0.1s 触发一次 invalidate）。
 
 > ⚠️ **诚实边界**：steering 只在**当前轮**生效，不会打断已经开始的长时间工具执行
-> （如正在跑的 shell 命令）；`MAX_STEER_ROUNDS` 封顶 3 轮，防止连续按 Ctrl+S 造成无限循环。
+> （如正在跑的 shell 命令）；`MAX_STEER_ROUNDS` 封顶 3 轮，防止连续按转向键造成无限循环。
+
+### 队列面板：排队中的问题看得见（v2.8.14）
+
+用户在大模型思考/回答期间连续输入时，按 Enter 的问题会排进下一轮队列。
+此前队列**内容完全不可见** —— 状态栏只有一个"队列 2"，用户不知道排了什么、排的是哪几条。
+
+现在排队面板直接列在**输入框下方**（`FanRenPrompt._queue_panel()`，走 prompt_toolkit
+的 `bottom_toolbar`，**多行**渲染）：
+
+```
+  ① 帮我把这个 Excel 转成 CSV
+  ② 再查一下昨天那个商品的销量
+/ │  zhipu/glm-4-flash  │  就绪  │ 队列 2  │ 11:25
+```
+
+- **灰底白字**（`class:queue-item` = `bg:#3a3a3a #ffffff noreverse`）；
+- **序号**（①②③…，超过 10 用 `(11)`），**按提交顺序**排列；
+- 最多显示 5 条，其余折叠成"… 还有 N 条排队中"。
+
+> ⚠️ **`noreverse` 是必须的**：prompt_toolkit 默认给整个 `bottom-toolbar` 加反显
+> （`"bottom-toolbar": "reverse"`），反显会把前景/背景**对调** —— 不写 `noreverse`
+> 的话"灰底白字"会被渲染成"白底灰字"，正好反了。
+
+### 文件变更摘要：改了哪个文件、加了几行（v2.8.14）
+
+用户让 AI 改文件时，最想看到的一句话是**这次改动的量**。此前只有
+"新建文件: xxx" / "覆盖文件: xxx" 这类**没有量**的提示 —— 用户得自己数 diff。
+
+现在每次文件变更都有一行摘要（`weapon/fs_diff.py::render_change_summary`）：
+
+```
+新建 ~/work/a.py  +45
+修改 ~/work/b.py  +12 -3
+删除 ~/work/c.txt  -120
+重命名 ~/work/d.py
+```
+
+- **增加用绿色 `+N`，减少用红色 `-N`**；零的行不显示（纯新增只有 `+45`）；
+- 动作词按语义着色：新建/追加=绿、修改/重命名/替换=青、删除=红；
+- 覆盖**新建 / 覆盖 / 追加 / 删除 / 重命名 / 文本替换**六个入口 ——
+  `write_file`、`multi_edit`、`replace_text`、`delete_file` 等工具都走 VFS，
+  自动覆盖；
+- 行数用 `difflib.SequenceMatcher` 做**行级配对** —— 只有真正被替换的那几行
+  才算"删 + 增"，**上下文行不计入**；
+- **二进制文件没有"行"的概念** → 只报动作与文件，不报行数；
+- **Result 里也带一份增删行数** —— 终端摘要只给用户看，**模型**看不到那行，
+  但模型需要知道改动的影响面；
+- 路径里的 home 目录缩成 `~`（绝对路径在终端里能省一大截）。
+
+> ⚠️ **颜色常量在调用时查表**（`fs_diff._action_color`），不是存进常量字典 ——
+> `ui.ui` 的颜色是**活引用**，存进字典就既跟不上全局关色、测试也 patch 不到。
+
+> ⚠️ **行数统计必须关掉 `difflib` 的 `autojunk`**（`fs_diff._matcher_stats`）。
+> autojunk 会把"出现次数超过 1%"的行从锚点表里剔掉，于是文件 ≥200 行且含
+> 重复行时**找不到任何锚点** —— 整块内容被算成替换，明明只改了 1 行却报成
+> **+250 -250**。**这个数字会经 Result 进入模型上下文**，模型会据此对用户
+> 宣称"我改了 250 行"。
+>
+> 配套三件事（`fs_diff.py`）：
+>
+> | 做法 | 为什么 |
+> |---|---|
+> | `autojunk=False` | 锚点表不再剔除重复行 |
+> | 先裁公共前后缀（留 3 行上下文） | "改一行 + 后面一大段重复行到文件尾"裁完只剩 1 行 —— 既算得对又快 |
+> | `_too_expensive` 做 O(n) 成本预估 | 精确匹配在"两边共享大量重复行"时是 O(n²)，超预算降级到多重集口径 |
+>
+> ⚠️ **成本指标要用「单行最大配对数」，不能只用「配对总数」**：
+> 5 万行**唯一**行的文件配对总数 5 万，实测只要 0.06 秒；而"两行交替重复"
+> 的文件配对总数才 4 万，却要 0.4 秒 —— 真正的成本驱动是 difflib 会对**同一行**
+> 的每个出现位置都试探延伸。两行交替重复时 max 是 4 万，唯一行时 max 是 1。
+> 指标选错就会像本轮第一次那样：预算设在 100 万，对抗用例的工作量恰好落在
+> 预算**内**（判断用了 `>`），于是走了慢路径 —— 测试直接挂住 27 秒。
+>
+> `line_stats` 与 `_format_diff` **共用同一个匹配器** —— 不会出现"摘要说改了
+> 1 行、diff 却显示整个文件都变了"。最差用时从 70 秒降到 **0.0084 秒**。
+
+> ⚠️ **行数口径要统一**：`count_text_lines` 与 `count_file_lines` 都按 `\n` 数。
+> 不能用 `str.splitlines()` —— 它还把 `\x0b` / `\x0c` / `\u2028` 当换行，
+> 同一个文件先建后删会报 `+6` / `-4`。
+
+回归测试：`tests/test_change_summary.py`。
+
+### Shift+Enter：给 prompt_toolkit 补一个键（v2.8.14）
+
+"Shift+Enter" 与 "Enter" 在**大多数终端**里发的是同一串字节（`\r`），终端不告诉程序
+"这次带没带 Shift" —— 所以 prompt_toolkit 3.0.52 的键表里根本没有 `s-enter`。
+
+但有一批终端**能**报告修饰键：
+
+| 终端 | 序列 |
+|---|---|
+| kitty / Ghostty / WezTerm（kitty 协议）/ 新版 VS Code | `ESC [ 13 ; 2 u`（CSI u） |
+| iTerm2（需开 "Report modifiers for key presses"）/ xterm 系 | `ESC [ 27 ; 2 ; 13 ~`（modifyOtherKeys） |
+
+`ui/prompt/keys.py::ensure_shift_enter()` 做了两件事：
+
+1. 给 `prompt_toolkit.keys.Keys` 动态补一个 `ShiftEnter`（值 `s-enter`）——
+   枚举建好后不能再加成员，只能按 prompt_toolkit 自己的结构补进
+   `_member_map_` / `_value2member_map_`；
+2. 把上面两种序列登记进 `ANSI_SEQUENCES`，并**清掉前缀缓存**
+   （`_IsPrefixOfLongerMatchCache` 是"查过就记住"的字典，不清会把新序列拆成一堆单字符，
+   屏幕上就是 `[13;2u` 乱码）。
+
+TUI 里 `"s-enter"` 与 `"c-s"` 绑到**同一个处理器**（`FanRenPrompt._steer_current_input`）。
+
+> ⚠️ **诚实边界**：终端**不**报告修饰键时（如 macOS 自带 Terminal.app），Shift+Enter
+> 与 Enter 在字节层面无法区分 —— 那种终端下 Shift+Enter 等同于 Enter（排进下一轮队列）。
+> 此时用 **Ctrl+S** 达到同样的"注入当前轮"效果。
 
 ### 安全确认的输入通道（v2.8.7 修假死）
 
@@ -440,28 +603,219 @@ prompt_toolkit 占着（raw 模式）。安全确认若在后台线程直接 `in
 
 回归测试：`tests/test_confirm_broker.py`。
 
-### 确认的选择器交互（v2.8.9：方向键 + Enter）
+### 统一方向键选择（v2.8.15：全项目只有一种选法）
 
-高危操作的确认此前要用户**敲字母**（Y/A/F/N）。v2.8.9 改为**方向键选择 + Enter 确认**：
+项目此前"让用户从固定选项里选"有**两套操作方式**并存：
+
+- 四阶安全确认（后台线程）→ 方向键选择
+- 其余二十来处（斜杠命令、配置向导、Agent 覆盖确认、OCR 引擎选择……）→ 裸 `input()`
+  敲字母或编号（`[Y/n]` / `[1/2/3]` / `ID:`）
+
+同一件事两种操作方式，用户得先记住该敲哪个键。v2.8.15 **统一成只有一种**：
+**↑↓ 移动 + Enter 确认 + Esc / Ctrl+C / Ctrl+D 取消**。
+
+唯一入口：`security/interactive.py::ask_choice(desc, choices, ...)`。
+调用方不关心走的是哪条路，只拿到选项的 value。
 
 | 位置 | 职责 |
 |---|---|
-| `ui/prompt/selector.py` | `Choice` / `Selector` —— 循环移动、单行渲染、选项排最左、CJK 宽度感知 |
-| `security/interactive.py` | `PendingConfirm` 增 `choices` / `index` / `move()` / `current_value()`；broker 增 `move_selection()` / `deliver_current()` |
-| `security/security.py::ask` | 注册确认时传入四阶选项（Y 仅此 / A 本轮 / F 永世 / N 拒绝） |
-| `ui/prompt/tui.py` | 绑定 `↑↓←→` / `Enter` / `Esc`；无待确认项时方向键回退为默认光标移动 |
+| `security/interactive.py::ask_choice` | **唯一入口** —— 按运行上下文自动降级（见下表）；与四阶确认、是/否确认共用全局确认锁 |
+| `ui/prompt/tui.py::FanRenPrompt.select_choice` | 主线程方向键选择器（复用主会话）；`confirm()` 是它的薄封装 |
+| `ui/prompt/fallback.py::FallbackPrompt.select_choice` | 无 TTY 时的同名接口 —— **自动取消**，不读 stdin |
+| `security/interactive.py::ask_yes_no` | 是/否确认 —— 委托 `ask_choice`，不再自己实现裸 `input()` 回退 |
+| `security/security.py::ask` | 四阶确认的主线程路径也改走 `ask_choice`（默认项 = **拒绝**，高危操作不默认放行） |
+| `security/interactive.py::set_active_prompt` | 进程级登记"当前 REPL 的 prompt 对象" —— 四阶确认拿不到 AppState，只能走这个指针 |
+
+降级链（`ask_choice` 内部）：
+
+| 场景 | 行为 |
+|---|---|
+| 后台线程 + 中转站可用 | 注册请求 → **主线程代读**（状态栏渲染选项，方向键选） |
+| 主线程 + 有 REPL 的 prompt 会话 | **复用主会话**弹方向键选择器 |
+| 没有主会话但确实是 TTY（bootstrap 阶段的首次启动向导） | **独立开一个 PromptSession**（此刻 stdin 无竞争读者） |
+| 无方向键可按（批处理 / HTTP 服务 / bot / 非 TTY） | **自动取消**（fail-closed，**绝不读 stdin**、绝不阻塞终端） |
 
 关键边界：
 
-- **Esc = 拒绝**；**Enter = 确认当前选中项**（不是提交输入框内容）
-- 选择行显示在状态栏（`bottom_toolbar` 是**单行**窗口），选项必须**排最左**
+- **Esc / Ctrl+C / Ctrl+D 一律按取消处理**（fail-closed）。
+  旧实现是**间接**兜底：选择器的键绑定里没有 `c-d`，靠 prompt_toolkit 的默认
+  绑定让 Ctrl+D 抛 `EOFError`，再被 `except (EOFError, KeyboardInterrupt)`
+  兜住。那种兜底依赖"默认绑定恰好抛异常"，prompt_toolkit 换版本就可能变；
+  现在**显式接管** `c-d` / `c-c` / `escape`，语义明确。
+- **`select_choice` 必须尊重用户键入的字母**（安全边界）。
+  方向键交互是主路径，但用户在选择器里敲 `n` 回车时，意图明确是"拒绝"——
+  若一律落回高亮项（默认常是"是"），等于**把用户的拒绝变成放行**。
+- **`default_index` 必须一路传到底**（安全边界）。
+  中转站路径（后台线程）此前**丢弃**了调用方声明的 `default_index`，
+  索引恒为 0 ——「默认取消」被反转成「默认放行」，
+  "覆盖已有 Agent""授权 autonomous 系统级操作"一路回车就会被放行。
+  `ConfirmBroker.register()` 现在接受 `index` 参数。
+- **后台线程不得驱动主线程的 PromptSession**（防假死）。
+  `ask_choice` 第 2 档（复用主会话）**只允许主线程** —— 两个读者抢同一个
+  stdin 就是 v2.8.7 那场"终端假死"。
+- **`PromptSession.prompt(key_bindings=...)` 是直接改写 `session.key_bindings`，
+  不是合并**（prompt_toolkit 源码：`self.key_bindings = key_bindings`）。
+  所以选择器用完**必须还原**，否则主输入框的 Ctrl+S(转向) / Ctrl+O(展开) /
+  ↑↓(补全/历史) / Enter(待确认投递) 绑定会被这一次选择**永久顶掉**。
+- **主线程发起确认不能走中转站** —— 会自己等自己（死锁）。中转站只对后台线程开放
+  （`broker_usable()` 是唯一判定源）。
+- 选择行显示在状态栏（`bottom_toolbar` 是**单行**窗口），选项必须**排最左**。
 - **同一 key 的多个绑定中最后注册的优先** —— Enter 绑定**不能**加 filter
-  （filter 不满足时会导致"什么都不发生"），改为单绑定内分支处理
-- **非 TTY（批处理 / HTTP 服务 / bot）没有方向键可按** —— 保留文本输入路径，
-  行为不变
+  （filter 不满足时会导致"什么都不发生"），改为单绑定内分支处理。
 
-回归测试：`tests/test_confirm_broker.py::TestSelector` / `::TestBrokerSelection` /
-`::TestTuiKeyHandlers`。
+回归测试：`tests/test_choice_unified.py`、`tests/test_confirm_broker.py`。
+
+**v2.8.14 收口**：审计全仓后又找出 5 处漏网的，已一并迁完：
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| `memory/resume.py::ask_resume_choice` | 裸 `input()` 敲 `[y/n/s]` | `ask_choice`（三项） |
+| `ui/prompt/fallback.py::confirm` | 裸 `input()` 敲 `[Y/n]` | `ask_choice`（是/否） |
+| `ui/prompt/tui.py::_select_choice_text` | 打印编号列表 + 读编号（**死代码**） | **删除** |
+| `conf/model_wizard.py` 提示文案 | "输入编号选择,或按 q 取消" | "↑↓ 选择，Enter 确认（Esc 取消）" |
+| `ui/prompt/selector.py`、`security/interactive.py` 注释 | 还写着"非 TTY 走裸 input() 分支" | 同步为"非交互一律自动取消" |
+
+现在全仓**只剩一种选法**；剩下的 `input()` 全是**自由文本**输入
+（API Key、路径、模型名、别名…）—— 那不是"从固定选项里选"。
+
+### 输入框为空时 ↑↓ 调历史（v2.8.15）
+
+此前 ↑↓ 在单行输入框里**什么也不做**（`cursor_up` 在单行里是空操作），
+而"把上一条命令翻出来改"是高频需求。
+
+| 按键 | 行为 |
+|---|---|
+| ↑（输入框为空） | 调出最近一条历史 |
+| ↑（连按） | 连续往回翻 |
+| ↓ | 往更新的方向走；走到最新端则**清空输入框** |
+| 任意编辑 | 退出历史浏览（下次 ↑ 从最近一条重新开始） |
+| ↑↓（输入框有内容） | **不接管** —— 那是补全与光标移动的领地 |
+
+实现要点（`ui/prompt/tui.py`）：
+
+- **"浏览态"要一直保持**（`_hist_idx is not None`）：翻出一条后输入框就有内容了，
+  只看"输入框是否为空"会让"连按 ↑ 翻多条"用不了。
+- **历史来源用 `history.load_history_strings()`**（每次重读文件），不用
+  `get_strings()` —— 后者只返回**已加载**的部分，首次按 ↑ 会没反应。
+  两者顺序相反（前者最新在前、后者最旧在前），别混用。
+- **程序化写 buffer 要打标记**（`_hist_setting`）：否则自己写进去的文本会被
+  `on_text_changed` 当成"用户编辑"，把浏览位置重置掉。
+- 提交后（`get_input` 返回）要清 `_hist_idx` —— 否则下一轮 ↑ 会从上次的位置接着翻。
+- 历史文件：`~/.fr_cli/history/input_history`（`FileHistory`，跨 session 持久化）。
+
+回归测试：`tests/test_history_nav.py`。
+
+### 韩立 ASCII 形象已彻底移除（v2.8.14）
+
+用户先说「启动不再显示韩立的形象」，随后拍板「**彻底移除韩立形象**」。
+移除范围（全部）：
+
+| 对象 | 处理 |
+|---|---|
+| `fr_cli/ui/hanli.py` | **删除**（半块字符 + 真彩色渲染模块） |
+| `fr_cli/assets/hanli_{bust,full}.{ansi,txt}` | **删除**（4 个素材） |
+| `-logo` 命令行参数 | **删除**（`frcli -logo` → argparse 报未识别参数） |
+| `-noart` 命令行参数 | **删除**（`frcli -noart` → argparse 报未识别参数） |
+| `/hanli` REPL 命令 | **删除**（路由表 + 补全表一并清理） |
+| `startup_art` 配置项 | 失效（已无任何读取点） |
+
+`-noart` 一度被保留为兼容空参数 —— 但它描述的是**一个已不存在的东西**
+（"启动时不显示韩立字符画"）。留着只会让人以为还有东西可关，
+用户拍板连它一起删。
+
+启动画面现在只有信息框 + 首次启动的快速上手卡片。
+
+> ⚠️ **别再翻回去**：这条指令一度被**误读**成「韩立不显示了（故障）」，
+> 于是做了**反向**操作 —— 把画像提到 `init_config()` 之前、让它更早更稳定地
+> 出现。那恰好与指令相反，随后又升级成「彻底移除」。
+>
+> 回归测试：`tests/test_hanli_removed.py`（18 项）。
+
+### 「是/否」型确认与长操作不假死（v2.8.15）
+
+四阶确认（`security/security.py::ask`）之外，还有一类**是/否**确认
+（装依赖、是否继续构建）。它们此前用裸 `input()`，而这些操作跑在 REPL 的
+**后台 worker 线程**里 —— 与 prompt_toolkit 抢 stdin，用户敲的 Y 被输入框吞掉
+（终端假死），两边同时重绘还会把提示切碎成
+`确认安装? [Y/n?[93m需要安装依赖: python-pptx?[0m`。
+
+| 位置 | 职责 |
+|---|---|
+| `security/interactive.py::ask_yes_no` | 是/否确认 —— 委托统一入口 `ask_choice`（方向键）；与四阶确认**共用全局确认锁**（`security/security.py::confirm_lock`） |
+| `security/interactive.py::broker_usable` | 「能否走中转站」的**单一判定源**（中转站已启用 **且** 当前不是主线程）—— `security.py::_use_confirm_broker` 委托它，不再各写一份 |
+| `dynamic_builder/dependency_manager.py` | 安装确认走 `ask_yes_no`；pip 用 `Popen` + **后台读线程**实时透传输出，超时杀进程 |
+
+**长操作的三条准则**（凡是"要等外部进程"的工具都适用）：
+
+1. **确认不要用裸 `input()`** —— 后台线程里一律走 `ask_yes_no`
+2. **子进程输出要实时透传** —— `capture_output=True` 会让屏幕在等待期一片死寂
+   （用户 perception 的"假死"多半来自这里，不是真的卡住）
+3. **超时必须杀进程并如实报错** —— 不能无限等
+
+> 回归测试：`tests/test_install_async.py`。
+
+### 系统软件自动安装：告知之后直接装上（v2.8.14）
+
+Python 包走 `dynamic_builder/dependency_manager.py`（pip）；**系统软件**
+（brew / apt / dnf / yum / pacman）走 `core/dependency.py`。
+
+| 位置 | 职责 |
+|---|---|
+| `core/dependency.py::announce` | **先告知**用户要装什么（用户有权看见正在往系统里装什么），返回同样的话便于塞进 Result |
+| `core/dependency.py::ensure_system_binary` | 候选名按优先级试；已装好的直接返回，不重复装 |
+| `core/dependency.py::_installer_cmd` | 挑本机可用的包管理器；Linux 非 root 用 `sudo -n`（**非交互**） |
+
+> ⚠️ **安全边界**：`install_package` 工具本身声明了 `security="sec_exec"` ——
+> AI 调用它仍然要走**四阶安全确认**（y/a/f/n）。本模块管的是"要不要再多问
+> 一次'要装吗'"这一层，**不动安全层**。
+
+> ⚠️ **`killpg` 与 `start_new_session=True` 必须成对**（`core/dependency.py`）：
+> 没有 `start_new_session=True`，`os.getpgid(proc.pid)` 返回的是 **fr-cli 自己
+> 的 pgid**，`os.killpg` 会把整个应用连人带进程一起干掉。brew / apt 装包时会
+> spawn 孙进程（解压、configure、跑脚本），只 `proc.kill()` 杀直接子进程，
+> 孙进程会被 reparent 到 init 继续跑。
+
+> ⚠️ **超时判断必须在循环体顶部**：`for line in proc.stdout` 会阻塞到 EOF，
+> 子进程活着但 stdout 不关时（brew/apt 卡在锁上、等着交互输入）**永远等不到
+> EOF** —— 超时判断若放在读完之后，就等于没有超时，线程被永久挂住。
+> 正确写法是「后台读线程 + 队列 + 循环体顶部判 deadline」（见
+> `dependency_manager.py::_pip_install_streaming`）。
+
+> 回归测试：`tests/test_system_dependency.py`（21 项，含"旧实现会挂死"的
+> 实证：把实现退回旧写法，测试会卡住而不是通过）。
+
+### 启动时自动检测 PyPI 新版本（v2.8.14）
+
+启动时顺手查一下 PyPI 上有没有新版本，**有才问一句**，用户选「立即更新」才升。
+
+| 位置 | 职责 |
+|---|---|
+| `core/update_check.py::fetch_latest_version` | 查 PyPI JSON API（`/pypi/fr-cli/json`），3 秒超时 |
+| `core/update_check.py::check_update` | 比较版本号（复用 `breakthrough/update.py` 的三元组比较） |
+| `core/update_check.py::should_check` | **节流**：默认 24 小时最多查一次；上次失败 1 小时后可重试；配置 `update_check: false` 可关；间隔设 `0` = 每次都查 |
+| `core/update_check.py::maybe_prompt_update` | 检测 → 有新版才提示 → 用户选「立即更新」才升 |
+| `repl/bootstrap.py::bootstrap` | 挂载点（横幅之后、REPL 之前） |
+
+> ⚠️ **和 `breakthrough/update.py` 是两套机制**：那个查第三方服务
+> （`up.seeknew.cn`）走"下载源码 ZIP → 覆盖安装目录"；这个查 **PyPI 官方
+> JSON API**，走**标准 `pip install --upgrade`** —— 对 `pip install fr-cli`
+> 装的用户来说这才是真正能用的那条路。
+
+**六条边界**（每条都有回归测试）：
+
+1. **已是最新版本时完全静默** —— 不提示、不输出（用户明确要求）；
+2. **只提示，不偷偷更新** —— 用户不选就什么都不发生；
+3. **默认停在「稍后再说」** —— 回车**不会**升级（fail-closed，与四阶确认同惯例）；
+4. **非交互环境不提示、不联网** —— bot / 批处理 / CI 里没人能按方向键；
+5. **网络失败静默跳过** —— 查不到更新不是错误，绝不让启动卡住；
+6. **editable 安装不自动升级** —— 开发者的 `pip install -e .` 被 PyPI 正式包
+   顶掉等于**丢掉他的本地改动**，改为提示用 git 更新。
+
+> ⚠️ **重启是免费的**：提示发生在启动阶段（还没开始对话），所以更新成功后
+> 用 `os.execv` 重启当前进程**不丢任何会话状态**。`os.execv` 直接替换进程
+> 映像，不留孤儿进程。
+
+> 回归测试：`tests/test_update_check.py`（37 项）。
 
 ### 显示层与交互（v2.8.7 重构）
 
@@ -481,6 +835,14 @@ prompt_toolkit 占着（raw 模式）。安全确认若在后台线程直接 `in
 | **语义色分层（v2.8.9）** | `ui/markdown_stream.py` + `core/stream.py` | 答案=绿、思考=暗色、**问句=青**（启发式：以问号结尾的行）；降级渲染路径（`markdown=False`）只做思考/答案色，**问句青色未覆盖**（chunk 级无行边界） |
 | **工具结果回显（v2.8.9）** | `command/executor_dispatch.py::_echo_tool_result` | `✓ 工具名`（绿）/ `✗ 工具名: 原因`（红）；headless 与 `FR_CLI_NON_INTERACTIVE` 静默。此前工具结果**只回给模型不回显给用户** |
 | **等待/失败状态色（v2.8.9）** | `ui/prompt/status.py` | 等待=黄、失败=红 —— spinner 不再占用红色 |
+| **工具调用折叠（v2.8.14）** | `ui/tool_fold.py` + `ui/markdown_stream.py` | 工具参数里的换行是 **JSON 转义**过的 → 整个标记是**一行** → 行数折叠（60 行）根本不触发。渲染层识别四种标记形态（`【调用：】`/`【并行调用：】`/`【命令：】`/整行裸 JSON），超 120 字符换一行摘要，原文进 `core/collapse.py`（Ctrl+O 可展开）。**只折叠显示，不改 AI 原文** |
+| **队列面板（v2.8.14）** | `ui/prompt/tui.py::_queue_panel` | 排队中的问题列在输入框下方：`bottom_toolbar` **多行**渲染，灰底白字 + ①②③ 序号，按提交顺序；最多 5 条，其余折叠成"… 还有 N 条" |
+| **Shift+Enter（v2.8.14）** | `ui/prompt/keys.py::ensure_shift_enter` | 给 prompt_toolkit 补 `s-enter` 键 + 登记 kitty/xterm 的 Shift+Enter 序列；与 Ctrl+S 绑同一个处理器。终端不报告修饰键时不可用（见上文诚实边界） |
+| **终端标题（v2.8.14）** | `ui/ui.py::set_terminal_title` | 发 OSC 序列把窗口/标签标题设成 `frcli`（默认是前台进程名 `Python`）；非 TTY 与批处理模式不写 |
+| **文件变更摘要（v2.8.14）** | `weapon/fs_diff.py::render_change_summary` | 每次文件变更打印一行"动作 + 文件 + 绿 `+N` / 红 `-N`"；覆盖新建/修改/追加/删除/重命名/文本替换六个入口。行数用 `SequenceMatcher` 行级配对（上下文行不计入）；Result 里也带一份（**模型**看不到终端那行） |
+
+> ⚠️ **工具调用折叠只动显示层**：`core/tool_protocol.py` 解析出来的原文不受影响，
+> 工具执行与上下文回填照旧。改这条链路时别把"显示"与"执行"耦合在一起。
 
 **颜色常量是"活引用"**（`ui/ui.py::_LiveColor`）：`from fr_cli.ui.ui import RED` 拿到的是
 str 子类实例，取值时实时回读 `_COLOR_STATE`。所以运行时 `set_no_color(True)` 对
@@ -1806,8 +2168,42 @@ Hermes 后台任务默认使用 `execution_mode="sandbox"`，等价于在任务�
 | 修改流式输出 | 修改 `core/stream.py` 的 `stream_cnt()`，注意代码块高亮状态机；推理模型的思考内容由 `_yield_chunks` 打 `reasoning` 标记、在此与答案分离（见「推理模型：思考与答案分离」） |
 | 修改国际化文本 | 修改 `lang/i18n.py` 的 `I18N` 字典，确保 `zh` 与 `en` 键同时存在 |
 | 添加测试 | 在 `tests/` 目录中新增或修改，运行 `python -m pytest tests/ -v` 验证 |
-| 发布新版本 | 修改 `pyproject.toml` 的 `version`，运行 `python -m build && twine upload dist/*` |
+| 发布新版本 | 修改 `pyproject.toml` 的 `version`，运行 `rm -rf build dist *.egg-info && python -m build && twine upload dist/*`（**必须先清陈旧构建产物**，见下） |
 | Docker 部署 | 使用 `docker build -t fr-cli -f docker/Dockerfile .` 构建，`docker compose -f docker/docker-compose.yml up fr-cli` 运行；配置通过卷挂载持久化 |
+
+### 发布前：必须清掉陈旧构建产物
+
+⚠️ **setuptools 的 `build_py` 不清理 `build/lib`** —— 源码里删掉的文件会留在
+仓库根目录的 `build/lib` 里（该目录被 gitignore，所以 `git status` 看不见）。
+于是**任何直接在源码树里构建的路径**都会把"源码已删、产物还在"的文件
+原样打进 wheel：
+
+```bash
+python -m build --wheel .   # ⚠️ 会打进陈旧 build/lib 里的残留
+pip wheel .                 # ⚠️ 同上
+pip install .               # ⚠️ 同上
+```
+
+默认的 `python -m build`（先打 sdist，**再从解包后的 sdist 构建 wheel**）
+碰巧干净 —— 但那是构建顺序的巧合，**不是保证**。
+
+**因此发版前必须**：
+
+```bash
+rm -rf build dist *.egg-info
+python -m build
+python check_release.py dist/     # 闸门会逐个比对产物成员与源码树
+twine upload dist/*
+```
+
+`check_release.py` 的**陈旧产物残留**检查（`audit_stale_members`）会报
+`[ERROR] 陈旧产物残留：fr_cli/xxx 在源码树中已不存在（build/ 未清理？）`。
+它查的是**通用规则**（产物里的包文件必须仍在源码树中），不是硬编码某个
+文件名 —— 任何模块被删而 `build/` 没清，都会被抓到。
+
+⚠️ `twine upload dist/*` 是通配上传 —— `dist/` 里若躺着旧版本的 wheel，
+会一起被提交（PyPI 会因版本已存在而报错，整个上传中断）。
+`rm -rf dist` 一起清掉。
 
 ---
 

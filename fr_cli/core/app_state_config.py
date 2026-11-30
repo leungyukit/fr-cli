@@ -133,7 +133,7 @@ class AppStateConfigMixin:
         return True
 
     def reset_session(self):
-        """重置会话状态 —— 开辟新的轮回"""
+        """重置会话状态 —— 开启新会话"""
         import uuid
         self.session_id = str(uuid.uuid4())
         self.messages = []

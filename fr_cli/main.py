@@ -52,7 +52,7 @@ def _should_disable_colors_early() -> bool:
 if _should_disable_colors_early():
     os.environ["NO_COLOR"] = "1"
 
-from fr_cli.ui.ui import set_no_color, enable_win_ansi, print_bye, DIM, RESET, YELLOW
+from fr_cli.ui.ui import set_no_color, enable_win_ansi, print_bye, DIM, RESET, YELLOW, set_terminal_title
 if os.environ.get("NO_COLOR"):
     set_no_color(True)
 from fr_cli.ui.banner import print_input_separator
@@ -95,7 +95,7 @@ def _dispatch_app_stopped(reason: str) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     """构建命令行参数解析器"""
     parser = argparse.ArgumentParser(
-        prog="fr-cli",
+        prog="frcli",
         description="凡人打字机 (fr-cli) —— 终端 AI 助手",
         add_help=False,
     )
@@ -103,16 +103,6 @@ def _build_parser() -> argparse.ArgumentParser:
         "-h", "--help",
         action="store_true",
         help="显示帮助信息并退出",
-    )
-    parser.add_argument(
-        "-logo",
-        action="store_true",
-        help="启动时显示韩立全身细节字符画（REPL 模式有效）",
-    )
-    parser.add_argument(
-        "-noart",
-        action="store_true",
-        help="启动时不显示韩立字符画，只显示信息框",
     )
     parser.add_argument(
         "-q", "--quiet",
@@ -153,14 +143,12 @@ def _print_help():
     print("""凡人打字机 (fr-cli) —— 终端 AI 助手
 
 用法:
-  fr-cli                              进入交互式 REPL（默认）
-  fr-cli [选项] <提示词>              单次 AI 对话后退出
-  fr-cli -c <命令>                    执行一条 / 命令后退出
+  frcli                               进入交互式 REPL（默认）
+  frcli [选项] <提示词>               单次 AI 对话后退出
+  frcli -c <命令>                     执行一条 / 命令后退出
 
 选项:
   -h, --help          显示本帮助信息并退出
-  -logo               启动时显示韩立全身细节字符画（REPL 模式）
-  -noart              启动时不显示韩立字符画，只显示信息框
   -q, --quiet         静默模式，只输出核心结果
   -p, --prompt TEXT   指定要发送给 AI 的提示词
   -c, --command CMD   执行一条 slash 命令（如 /model current）
@@ -168,12 +156,11 @@ def _print_help():
   -s, --stdin         从标准输入读取提示词
 
 示例:
-  fr-cli "请总结 README.md"
-  fr-cli -p "Python 如何读取 JSON？"
-  fr-cli -c "/model current"
-  cat article.txt | fr-cli -s
-  fr-cli -f prompt.txt -q
-  fr-cli -logo           # 大幅韩立字符画启动
+  frcli "请总结 README.md"
+  frcli -p "Python 如何读取 JSON？"
+  frcli -c "/model current"
+  cat article.txt | frcli -s
+  frcli -f prompt.txt -q
 """)
 
 
@@ -208,6 +195,21 @@ def _get_batch_input(args) -> tuple:
     return None, False
 
 
+def _apply_terminal_title(batch_mode: bool) -> None:
+    """设置终端窗口 / 标签标题为 ``frcli``。
+
+    默认终端标题是**前台进程名** —— fr-cli 跑在 Python 解释器上，
+    macOS Terminal / iTerm2 的标签页会显示 ``Python``。
+
+    批处理模式（一次性执行完就退出）不设 —— 改标题没有意义，
+    反而会让脚本化调用多出一段控制序列。
+
+    单独抽一个函数是为了能直接测这条分支，不必把整个 REPL 拉起来。
+    """
+    if not batch_mode:
+        set_terminal_title("frcli")
+
+
 def main():
     enable_win_ansi()
 
@@ -222,10 +224,11 @@ def main():
     # 批处理模式：无需 banner 和 TUI
     batch_text, batch_is_cmd = _get_batch_input(args)
     batch_mode = batch_text is not None
-    show_logo = args.logo and not batch_mode and not args.quiet
 
-    cfg, state = bootstrap(show_logo=show_logo, show_banner=not batch_mode and not args.quiet,
-                           show_art=not args.noart)
+    # 终端窗口 / 标签标题 —— 默认会显示前台进程名（"Python"），改成产品名
+    _apply_terminal_title(batch_mode)
+
+    cfg, state = bootstrap(show_banner=not batch_mode and not args.quiet)
     if state is None:
         return 1
 
@@ -237,6 +240,13 @@ def main():
     # 创建 TUI 输入面板
     prompt = create_prompt(state)
     state._prompt = prompt  # 供 scenario 等模块使用
+
+    # v2.8.15：登记"当前 prompt 对象" —— 统一方向键选择需要拿到它才能弹选择器。
+    # 四阶安全确认（security.security.ask）拿不到 AppState，只能走这个进程级指针。
+    # 注意：只在**主循环的 REPL 面板**这里登记 —— core/chat/plan_mode.py 也会
+    # create_prompt()，但那是在后台线程里开第二个会话，登记它会指错对象。
+    from fr_cli.security.interactive import set_active_prompt
+    set_active_prompt(prompt)
     prompt.update_status(
         model=state.display_model,
         provider=state.display_provider,
@@ -356,9 +366,20 @@ def main():
         else:
             # 普通对话走队列（支持用户在 AI 回答期间继续输入）
             queue_mgr = state._queue_mgr
-            if queue_mgr.is_processing:
-                print(f"{DIM}已加入队列，AI 回答完成后自动处理...{RESET}")
-            queue_mgr.process(u)
+            was_processing = queue_mgr.is_processing
+            pos = queue_mgr.process(u)
+            # ⚠️ 只在这里打印一次 —— queue.process() 此前也打印同样的信息，
+            # 同一件事出现两行（格式还不一样）。
+            # 判据用 pos > 1（确实排到了后面），而不是 was_processing ——
+            # 队列里有积压但当前空闲时，pos 也会 > 1。
+            if was_processing or pos > 1:
+                # 排到了下一轮 —— 告诉用户排在第几位，队列面板上也是这个序号
+                print(f"{DIM}已加入队列（位置 {pos}），AI 回答完成后自动处理...{RESET}")
+                # 队列面板要立刻反映新排进来的这条
+                try:
+                    prompt.refresh()
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":

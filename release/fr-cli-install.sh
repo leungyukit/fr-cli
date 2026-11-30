@@ -61,11 +61,21 @@ install_wheel() {
     pip install --quiet "$WHEEL_FILE"
 
     echo -e "${YELLOW}步骤 3/3：创建启动器...${RESET}"
+    # 主启动器：frcli
+    cat > "$SCRIPT_DIR/frcli" << 'LAUNCHER'
+#!/bin/bash
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/.venv/bin/activate"
+exec frcli "$@"
+LAUNCHER
+    chmod +x "$SCRIPT_DIR/frcli"
+
+    # 兼容别名：2.8.13 及更早的用户脚本里写的是 fr-cli，指向同一个入口
     cat > "$SCRIPT_DIR/fr-cli" << 'LAUNCHER'
 #!/bin/bash
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/.venv/bin/activate"
-exec fr-cli "$@"
+exec frcli "$@"
 LAUNCHER
     chmod +x "$SCRIPT_DIR/fr-cli"
 }
@@ -73,12 +83,12 @@ LAUNCHER
 verify_install() {
     echo ""
     echo -e "${YELLOW}验证安装...${RESET}"
-    if "$SCRIPT_DIR/fr-cli" --help &> /dev/null; then
-        echo -e "${GREEN}[OK] fr-cli 安装验证通过！${RESET}"
+    if "$SCRIPT_DIR/frcli" --help &> /dev/null; then
+        echo -e "${GREEN}[OK] frcli 安装验证通过！${RESET}"
     else
         # 交互式程序没有 --help，直接检查入口是否存在
-        if [ -f "$SCRIPT_DIR/.venv/bin/fr-cli" ]; then
-            echo -e "${GREEN}[OK] fr-cli 安装验证通过！${RESET}"
+        if [ -f "$SCRIPT_DIR/.venv/bin/frcli" ]; then
+            echo -e "${GREEN}[OK] frcli 安装验证通过！${RESET}"
         else
             echo -e "${RED}[x] 安装验证失败，请检查错误信息。${RESET}"
             exit 1
@@ -91,7 +101,7 @@ print_footer() {
     echo -e "${GREEN}${BOLD}安装完成！${RESET}"
     echo ""
     echo -e "${BOLD}使用方式：${RESET}"
-    echo "  直接运行：$SCRIPT_DIR/fr-cli"
+    echo "  直接运行：$SCRIPT_DIR/frcli"
     echo ""
     echo -e "${BOLD}添加到全局 PATH（推荐）：${RESET}"
     echo "  ${YELLOW}export PATH=\"$SCRIPT_DIR:\$PATH\"${RESET}"

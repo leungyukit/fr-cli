@@ -1,5 +1,5 @@
 """
-Microsoft 365 邮件客户端 —— 腾云驾雾之现代认证
+Microsoft 365 邮件客户端 —— 云端之现代认证
 
 支持 OAuth2 设备代码流 / 授权码流，兼容 Microsoft 365 的 MFA 多因素认证。
 邮件收发通过 Microsoft Graph API。
@@ -25,7 +25,7 @@ import requests
 
 from fr_cli.conf.paths import M365_FILE
 from fr_cli.conf.config import load_namespace, save_namespace
-from fr_cli.ui.ui import CYAN, GREEN, RED, RESET, YELLOW, DIM
+from fr_cli.ui.ui import CYAN, GREEN, RED, RESET, DIM
 from fr_cli.core.result import Result
 
 from fr_cli.weapon.m365_auth import (  # noqa: F401 (re-export,旧导入路径兼容)
@@ -202,8 +202,14 @@ def m365_config_wizard(lang: str = "zh") -> Tuple[bool, Dict[str, Any]]:
         return input(f"{CYAN}{text}: {RESET}").strip()
 
     def _confirm(text):
-        r = input(f"{YELLOW}{text} (Y/n): {RESET}").strip().lower()
-        return r in ("", "y", "yes", "是")
+        """是/否确认 —— 统一方向键选择（v2.8.15）"""
+        from fr_cli.security.interactive import ask_choice
+        choices = [
+            ("y", "是" if uf else "Yes"),
+            ("n", "否" if uf else "No"),
+        ]
+        value = ask_choice(text, choices, lang=lang, default_index=0)
+        return value == "y"
 
     print(f"\n{CYAN}Microsoft 365 邮箱配置向导{RESET}")
     print(f"{DIM}{'你需要先注册一个 Azure AD 应用。以下是简要步骤：' if uf else 'You need to register an Azure AD app first. Quick steps:'}{RESET}")

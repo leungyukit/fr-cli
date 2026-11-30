@@ -84,7 +84,7 @@ def print_banner(model_name: str, limit: int, allowed_dirs: list, session_name: 
         model_display = f"{provider}/{model_name}"
 
     # 每行独立（_box_line 自动加 2 字符缩进）
-    title_line = f"{CYAN}{BOLD}凡人打字机{RESET}  {DIM}v{version}{RESET}  {DIM}· 修仙者的编码引擎{RESET}"
+    title_line = f"{CYAN}{BOLD}凡人打字机{RESET}  {DIM}v{version}{RESET}  {DIM}· 终端 AI 助手{RESET}"
     help_line = f"{DIM}输入{RESET} {CYAN}/{RESET}{DIM} 看命令，{RESET}{CYAN}@{RESET}{DIM} 调 Agent，{RESET}{CYAN}!{RESET}{DIM} 跑 shell，{RESET}{CYAN}?{RESET}{DIM} 看帮助{RESET}"
     info_line = (
         f"{DIM}Directory:{RESET} {ds}"
@@ -97,7 +97,7 @@ def print_banner(model_name: str, limit: int, allowed_dirs: list, session_name: 
         f"  {DIM}·{RESET} {YELLOW}{limit}{RESET}{DIM} tokens{RESET}"
         f"  {DIM}·{RESET} {YELLOW}{mode}{RESET}{DIM} mode{RESET}"
     )
-    footer_line = f"{DIM}fr-cli {__version__} — 9 提供商 · Agent 分身 · RAG · MasterAgent 自我进化{RESET}"
+    footer_line = f"{DIM}fr-cli {__version__} — 9 提供商 · Agent 实例 · RAG · MasterAgent 自我进化{RESET}"
 
     all_lines = [
         title_line,

@@ -187,14 +187,38 @@ def _set_alias(deps, **kwargs):
     params={},
     aliases=["/undo"],
     needs_msgs=True,
+    mutates_msgs=True,   # 要**就地** pop 消息，必须拿活列表而不是快照副本
 )
 def _undo(deps, msgs=None, **kwargs):
     from fr_cli.lang.i18n import T
-    if len(msgs) > 1 and msgs[-1]["role"] == "assistant":
-        msgs.pop()
-        return Result.ok(T('ok_undo', deps.lang))
-    if len(msgs) > 1 and msgs[-1]["role"] == "user":
-        msgs.pop()
+    # v2.8.15:msgs 可能是 None（调用方没传且 deps 里也没有 state 兜底）
+    if not isinstance(msgs, list):
+        return Result.fail(T('err_undo', deps.lang))
+
+    def _pop(live):
+        """弹出最后一条 user/assistant 消息；返回是否真的弹了。"""
+        if not isinstance(live, list) or len(live) <= 1:
+            return False
+        last = live[-1]
+        role = last.get("role") if isinstance(last, dict) else None
+        if role in ("assistant", "user"):
+            live.pop()
+            return True
+        return False
+
+    # ⚠️ 就地改 state.messages 必须持消息锁 —— 否则与 append_message 撞车
+    state = getattr(deps, "state", None)
+    lock = getattr(state, "message_lock", None) if state is not None else None
+    try:
+        if callable(lock):
+            with lock():
+                popped = _pop(msgs)
+        else:
+            popped = _pop(msgs)
+    except Exception:
+        popped = False
+
+    if popped:
         return Result.ok(T('ok_undo', deps.lang))
     return Result.fail(T('err_undo', deps.lang))
 

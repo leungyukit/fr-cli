@@ -6,10 +6,28 @@ import os
 from fr_cli.conf.paths import SESSIONS_MANUAL_DIR
 from datetime import datetime
 from fr_cli.lang.i18n import T
-from fr_cli.ui.ui import RED, RESET
+from fr_cli.ui.ui import RED, YELLOW, RESET, print_styled
 from fr_cli.core.store import JsonStore
 
 HIST_DIR = SESSIONS_MANUAL_DIR  # from fr_cli.conf.paths
+
+
+def _normalize_msgs(msgs):
+    """把待保存的消息列表归一成 list —— 绝不把 null 写进会话文件。
+
+    历史坑(v2.8.15 修)：调用方（原生 function calling / MasterAgent / workflow /
+    plan / swarm 这些**不传 msgs** 的路径）可能传进来 None，save_sess 直接落盘成
+    ``"msgs": null``。下次启动 load_sess 读到 null 再 ``.insert()`` 就抛
+    ``'NoneType' object has no attribute 'insert'`` —— 表现为"一启动就报这个错"。
+    """
+    if isinstance(msgs, list):
+        return msgs
+    if msgs is None:
+        return []
+    try:
+        return list(msgs)
+    except Exception:
+        return []
 
 def init_history():
     """确保历史目录存在"""
@@ -38,11 +56,14 @@ def save_sess(name, msgs):
     fname = f"sess_{ts}_{safe_name}"
     fp = _fpath(fname)
     try:
-        JsonStore(fp, default=dict).write({"name": name, "ts": ts, "msgs": msgs})
+        JsonStore(fp, default=dict).write(
+            {"name": name, "ts": ts, "msgs": _normalize_msgs(msgs)}
+        )
         return True
     except Exception as e:
-        print(f"{RED}{e}{RESET}")
+        print_styled(f"{RED}[!] 会话保存失败: {fname} — {e}{RESET}")
         return False
+
 
 def load_sess(index, sp):
     """从会话石中加载指定索引的会话"""
@@ -51,19 +72,30 @@ def load_sess(index, sp):
     fp = HIST_DIR / ss[index]["file"]
     try:
         data = JsonStore(fp, default=dict).read()
-        msgs = data.get("msgs", [])
+    except Exception as e:
+        # 过去这里只有一句裸的 str(e)，用户看到的是"'NoneType' object has no
+        # attribute 'insert'"这种没有上下文的裸消息（v2.8.15 补上下文）。
+        print_styled(f"{YELLOW}[!] 会话文件读取失败: {fp.name} — {e}{RESET}")
+        return False, None, None
+
+    # msgs 可能是 null / 非 list（历史损坏文件）—— 归一成 list，
+    # 别让后面的 .insert() 在用户启动时炸掉。
+    msgs = data.get("msgs")
+    if not isinstance(msgs, list):
+        msgs = []
+    try:
         # 强制覆盖第一条为最新的系统提示词
-        if msgs and msgs[0]["role"] == "system":
+        if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
             msgs[0]["content"] = sp
         else:
             msgs.insert(0, {"role": "system", "content": sp})
-        return True, msgs, data.get("name")
     except Exception as e:
-        print(f"{RED}{e}{RESET}")
+        print_styled(f"{YELLOW}[!] 会话内容损坏，已跳过: {fp.name} — {e}{RESET}")
         return False, None, None
+    return True, msgs, data.get("name")
 
 def del_sess(index):
-    """删除一段因果(删除会话)"""
+    """删除一段会话"""
     ss = get_sessions()
     if not ss or index >= len(ss): return
     fp = HIST_DIR / ss[index]["file"]
@@ -88,7 +120,7 @@ def export_md(msgs, lang, out_dir=None):
                 role = m.get("role", "unknown")
                 content = m.get("content", "")
                 if role == "system": continue
-                tag = "### 凡人" if role == "user" else "### 飞书"
+                tag = "### 用户" if role == "user" else "### AI"
                 f.write(f"{tag}\n\n{content}\n\n---\n\n")
         return True, fpath
     except Exception as e: return False, str(e)

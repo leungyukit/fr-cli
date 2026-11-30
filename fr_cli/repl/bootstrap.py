@@ -43,7 +43,7 @@ def _ensure_manual_exists():
     manual_path = Path(__file__).parent.parent / "MANUAL.md"
     if manual_path.exists():
         return
-    default_content = """# 凡人打字机 (fr-cli) 使用手册
+    default_content = """# fr-cli 使用手册
 
 ## 快速开始
 
@@ -182,7 +182,8 @@ def print_onboarding_card(state, cfg):
         ("/start", "5 步快速开始向导"),
         ("@local", "召唤本地 Agent（@也能补全文件路径）"),
         ("!ls -la", "直接执行 shell 命令"),
-        ("Ctrl+S", "生成途中追加指令（转向本轮）"),
+        ("Shift+Enter", "生成途中追加指令（转向本轮，需终端支持）"),
+        ("Ctrl+S", "同上，终端不支持修饰键时用这个"),
         ("Ctrl+O", "展开被折叠的长内容"),
         ("Ctrl+E / R / U", "编辑 / 重试 / 撤销上一轮"),
         ("示例", "@local 帮我总结 README.md"),
@@ -249,21 +250,12 @@ def print_onboarding_card(state, cfg):
     return True
 
 
-def print_startup_banner(state, cfg, show_logo: bool = False, show_art: bool = True):
-    """打印启动画面
+def print_startup_banner(state, cfg):
+    """打印启动画面 —— 信息框 + 首次启动的快速上手卡片
 
-    Args:
-        show_logo: True 时显示韩立全身细节字符画(-logo),False 显示半身像
-        show_art: False 时跳过字符画, 只显示信息框(-noart / 小终端 / 用户关闭)
+    ⚠️ 启动画面**不含任何角色形象**：韩立 ASCII 画像已随
+       ``fr_cli/ui/hanli.py`` 与素材一起移除（v2.8.14）。
     """
-    # 韩立字符画(凡人修仙传主角, 半块字符 + 真彩色)
-    if show_art:
-        try:
-            from fr_cli.ui.hanli import print_hanli
-            print_hanli("full" if show_logo else "bust")
-        except Exception:
-            pass  # 素材缺失/环境异常时静默降级到信息框
-
     # 信息框(模型 / 目录 / 会话)
     print_simple_banner(state, __version__)
 
@@ -323,18 +315,18 @@ def _autostart_background_services(state, cfg):
         print(f"  {DIM}[!] Gatekeeper 启动异常: {e}{RESET}")
 
 
-def bootstrap(show_logo: bool = False, show_banner: bool = True, show_art: bool = True):
+def bootstrap(show_banner: bool = True):
     """启动引导主入口：返回 (cfg, state)
 
     Args:
-        show_logo: True 时显示韩立全身细节字符画，False 显示半身像
         show_banner: False 时跳过启动画面（用于批处理 / 非交互模式）
-        show_art: False 时跳过字符画只显示信息框（-noart；配置 startup_art=false 同效）
+
+    ⚠️ 启动画面**不含角色形象** —— 韩立 ASCII 画像已彻底移除（v2.8.14）。
     """
     # v3.0+:app.starting 事件
     try:
         from fr_cli.core.events import dispatch_event, V2Events
-        dispatch_event(V2Events.APP_STARTING, data={"show_logo": show_logo, "show_banner": show_banner}, source="bootstrap")
+        dispatch_event(V2Events.APP_STARTING, data={"show_banner": show_banner}, source="bootstrap")
     except Exception:
         pass
 
@@ -357,14 +349,26 @@ def bootstrap(show_logo: bool = False, show_banner: bool = True, show_art: bool 
         _autostart_background_services(state, cfg)
 
     if show_banner:
-        # 用户偏好: 配置 startup_art=false 可永久关闭启动字符画
-        show_art = show_art and bool(cfg.get("startup_art", True))
-        print_startup_banner(state, cfg, show_logo=show_logo, show_art=show_art)
+        # v2.8.14:启动画面只保留信息框 —— 韩立 ASCII 画像已彻底移除
+        # （模块 fr_cli/ui/hanli.py 与 assets/hanli_* 素材一并删除）。
+        print_startup_banner(state, cfg)
         # 启动横幅显示完后,若使用了 backup 模型,在下方追加一行提示
         if getattr(state, '_fallback_notice', None):
             from fr_cli.ui.ui import YELLOW, RESET
             print(f"  {YELLOW}[!] {state._fallback_notice}{RESET}")
             print()
+
+        # v2.8.14: 启动时自动检测 PyPI 新版本
+        # —— 已是最新版本时**完全静默**（用户明确要求）；有新版才问一句
+        # "现在更新？"，用户选「立即更新」才真的升。
+        # 放在横幅之后：这个检查会开一个独立的方向键选择器
+        # （此时 REPL 的主 prompt 还没建），横幅先出来体验更顺。
+        # 批处理 / -q 模式走不到这里 —— show_banner=False，自然不提示。
+        try:
+            from fr_cli.core.update_check import maybe_prompt_update
+            maybe_prompt_update(state, cfg)
+        except Exception:
+            pass  # 更新检测绝不影响启动
 
     # v3.0+:app.started 事件
     try:

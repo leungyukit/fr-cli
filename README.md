@@ -92,21 +92,20 @@
 - **云盘集成**:百度/阿里/OneDrive 网盘
 - **插件系统**:AI 生成代码自动保存为插件(子进程隔离,15s 超时)
 - **会话记忆**:最近 5 轮对话摘要注入 + 按日期自动存档 + 手动保存
-- **Agent 分身系统**:AI 自动生成 Agent,支持工作流编排、专属模型绑定、远程 Agent 注册
+- **Agent 实例系统**:AI 自动生成 Agent,支持工作流编排、专属模型绑定、远程 Agent 注册
 - **Agent HTTP API**:将 Agent / 蜂群 / MasterAgent 发布为 REST API
 - **蜂群协作 (Swarm)**:`parallel / council / pipeline` 三种多 Agent/工具/MCP/插件协作模式
 - **动态构建系统**:按需自动安装依赖、生成工具、自测回滚、能力缺口发现
 - **本机应用启动**:一键调用浏览器、微信、Word、WPS 等本地程序
 - **内置 Agent**:`@local` `@remote` `@spider` `@db` `@RAG` `@stock`
-- **数据卷轴**:Excel / CSV 读取与智能分析
+- **数据表**:Excel / CSV 读取与智能分析
 - **数据库助手**:MySQL / PostgreSQL / SQL Server / Oracle 智能 SQL 生成
 - **本地 RAG**:ChromaDB 向量库 + 自动文件监控与向量化(支持独立守护进程)
 - **股票助手**:akshare / 麦蕊 / tushare 数据源,模拟交易
-- **MCP 外部神通**:支持 Model Context Protocol(stdio / SSE)
+- **MCP 外部工具**:支持 Model Context Protocol(stdio / SSE)
 - **多源信息融合**:大模型 + 工具结果统一汇总,双源回答
 - **集中式错误报告**:`/status errors` 聚合 Hermes / 动态构建 / 审核拒绝 / MasterAgent 失败模式
 - **中英文切换**:完整国际化支持
-- **韩立启动字符画**:半块真彩色还原《凡人修仙传》韩立形象,`-noart` 关闭,`/hanli [full]` 随时再看
 - **流式 Markdown 渲染**:AI 回答边生成边按 Markdown 排版(标题/列表/代码块/表格),不再等全文
 - **NO_COLOR 支持**:`NO_COLOR=1` 禁用所有 ANSI 颜色,适合 CI/管道环境
 
@@ -117,13 +116,13 @@
 pip install fr-cli
 
 # 启动
-fr-cli
+frcli
 
 # 或从源码运行
 git clone https://github.com/yourname/fr-cli.git
 cd fr-cli
 pip install -e ".[all]"
-fr-cli
+frcli
 ```
 
 **首次运行**(v2.6+):
@@ -136,10 +135,10 @@ fr-cli
 - 拉起 Hermes 后台守护进程(可 `autostart_on_launch: false` 关掉)
 - 拉起 Gatekeeper 守护进程(Agent HTTP + 定时任务持久化)
 
-**启动画面**(韩立字符画):
-- 默认打印半块真彩色韩立半身像(56×80),完整立绘(72×103)在 REPL 内用 `/hanli full` 查看
-- `fr-cli -noart` 跳过字符画(适合 CI/窄终端);配置项 `startup_art: false` 永久关闭
-- 终端高度不足时自动跳过,不撑破布局
+**启动画面**:
+- 一个信息框(模型 / 目录 / 会话 / tokens / mode)+ 首次启动的快速上手卡片
+- 不含任何角色形象(韩立 ASCII 画像已于 2.8.14 彻底移除)
+- 破坏性变更:`-logo`、`-noart` 参数与 `/hanli` 命令均已删除
 
 ## 使用方法
 
@@ -148,17 +147,17 @@ fr-cli
 #### 对话 / 模型
 ```
 /model <模型名>                切换 AI 模型(仅当前会话)
-/model <道统>:<模型名>         同时切换道统和模型
+/model <提供商>:<模型名>       同时切换提供商和模型
 /model current                 显示当前模型
 /model default                 恢复 factory 默认模型
 /model list                    列出所有可用模型
 /model config [NEW] 6 步模型配置向导(等价 /providers setup)
-/key <key>                     修改当前道统 API Key
-/key <道统> <key>              为指定道统设置 Key
-/providers                     查看所有道统配置(含 default/backup)
+/key <key>                     修改当前提供商 API Key
+/key <提供商> <key>             为指定提供商设置 Key
+/providers                     查看所有提供商配置(含 default/backup)
 /providers setup [NEW] 6 步模型配置向导
-/providers add <p> <k> [m]     添加/更新道统配置
-/providers use <p>             切换到指定道统
+/providers add <p> <k> [m]     添加/更新提供商配置
+/providers use <p>             切换到指定提供商
 ```
 
 #### 主控 / 思维
@@ -442,20 +441,20 @@ voice_toggle         切换自动朗读(AI 回复自动朗读)
 
 ```bash
 # 执行一条 slash 命令后退出
-fr-cli -c "/model current"
-fr-cli -c "/dir"
+frcli -c "/model current"
+frcli -c "/dir"
 
 # 向 AI 提问后退出
-fr-cli "请总结 README.md"
-fr-cli -p "Python 如何读取 JSON？"
+frcli "请总结 README.md"
+frcli -p "Python 如何读取 JSON？"
 
 # 从文件或标准输入读取提示词
-cat article.txt | fr-cli -s
-fr-cli -f prompt.txt
+cat article.txt | frcli -s
+frcli -f prompt.txt
 
 # 静默模式(跳过启动 banner,只输出核心结果)
-fr-cli -q -c "/model current"
-fr-cli -q -p "1+1等于几"
+frcli -q -c "/model current"
+frcli -q -p "1+1等于几"
 ```
 
 ### 模型配置详解(v2.6+)
@@ -676,7 +675,7 @@ v2.8+ 新增测试:
 ```
 fr_cli/
 ├── main.py                    # 核心入口:REPL 循环与 AI 交互编排
-├── agent/                     # Agent 分身 / Master / Hermes / 蜂群系统
+├── agent/                     # Agent 实例 / Master / Hermes / 蜂群系统
 │   ├── master.py              # MasterAgent 主类骨架(mixin 组装)
 │   ├── master_storage.py      # 配置文件路径 / 默认值 / 错误分类
 │   ├── master_prompt.py       # 默认 system prompt 模板
@@ -739,7 +738,7 @@ fr_cli/
 | `~/.fr_cli/context.json` | 上下文记忆摘要 |
 | `~/.fr_cli/usage.json` | LLM 用量统计(文件权限 0o600) |
 | `~/.fr_cli/plugins/` | 用户插件目录 |
-| `~/.fr_cli/agents/<name>/` | Agent 分身目录 |
+| `~/.fr_cli/agents/<name>/` | Agent 实例目录 |
 | `~/.fr_cli/master/` | MasterAgent 记忆与进化记录 |
 | `~/.fr_cli/dynamic_tools/` | 动态构建生成的工具目录 |
 | `~/.fr_cli/hermes/` | Hermes 任务 / 目标 / 审核队列 / 日志 |

@@ -90,7 +90,7 @@ VSCODE_SETTINGS_TEMPLATE = """{
   // 或使用 Zed 编辑器（原生支持 ACP 协议）
 
   // 终端快捷键（Ctrl+` 打开终端后）：
-  //   fr-cli                    # 启动 fr-cli
+  //   frcli                      # 启动 fr-cli
   //   /commit                   # AI 自动 git commit
   //   /pr                       # 生成 PR 描述
   //   /review .                 # code review

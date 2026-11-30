@@ -1,5 +1,5 @@
 """
-Agent HTTP 服务 —— 将分身能力发布为 Web API
+Agent HTTP 服务 —— 将 Agent 实例能力发布为 Web API
 供外部系统通过 REST 接口调用 Agent 的推理与执行能力。
 使用 Python 标准库 http.server，无需额外依赖。
 

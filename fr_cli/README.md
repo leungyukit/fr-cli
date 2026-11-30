@@ -16,10 +16,10 @@ The ultimate all-knowing terminal tool supporting multiple LLM providers (Zhipu/
 
 ```bash
 pip install fr-cli
-fr-cli
+frcli
 ```
 
-首次运行会引导输入当前道统的 API Key。
+首次运行会引导输入当前提供商的 API Key。
 
 ## 使用方式
 
@@ -41,13 +41,13 @@ fr-cli
 /session_load <idx>  加载存档会话
 /mode direct|cot|tot|react  切换思维模式
 /master on|off|status        MasterAgent 主控
-/model <模型名>              切换当前道统模型
-/model <道统>:<模型名>       同时切换道统和模型
-/key <key>                   修改当前道统 API Key
-/key <道统> <key>            为指定道统设置 Key
-/providers                   查看所有道统配置
-/providers add <p> <k> [m]   添加/更新道统配置
-/providers use <p>           切换到指定道统
+/model <模型名>              切换当前提供商模型
+/model <提供商>:<模型名>      同时切换提供商和模型
+/key <key>                   修改当前提供商 API Key
+/key <提供商> <key>           为指定提供商设置 Key
+/providers                   查看所有提供商配置
+/providers add <p> <k> [m]   添加/更新提供商配置
+/providers use <p>           切换到指定提供商
 /mcp_list          列出 MCP 服务器及工具
 /mcp_add <名> <命令> [参数]  添加 MCP 服务器
 /mcp_del <名>      删除 MCP 服务器
@@ -90,8 +90,8 @@ fr_cli/
 ├── main.py              # 核心入口：REPL 循环、AI 交互编排（~600行）
 ├── repl/
 │   └── commands.py      # 40个命令处理器（从 main.py 提取）
-├── WEAPON.MD            # 法宝图谱（工具清单，人类可读，不再参与程序逻辑）
-├── agent/               # Agent 分身系统 + MasterAgent 主控
+├── WEAPON.MD            # 工具清单（人类可读，不再参与程序逻辑）
+├── agent/               # Agent 实例系统 + MasterAgent 主控
 │   ├── master.py        # 自我进化主控 Agent（ReAct 循环）
 │   ├── master_prompt.py # MasterAgent 系统提示词模板
 │   ├── manager.py       # Agent 生命周期管理

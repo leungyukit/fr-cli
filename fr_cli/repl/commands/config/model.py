@@ -79,15 +79,35 @@ def _cmd_model(state, parts):
         print("  /model <提供商>:<模型> — 同时切换提供商")
         print("  /model config       — 交互式模型配置向导（推荐新手）")
 
-        try:
-            choice = input(f"\n{YELLOW}输入编号或模型名（回车取消）: {RESET}").strip()
-        except (EOFError, KeyboardInterrupt):
+        # v2.8.15:统一方向键选择 —— 列表末尾保留「手动输入模型名」项
+        #（模型名是自由文本，不能靠方向键选出来）。
+        from fr_cli.security.interactive import ask_choice
+        choices = []
+        for i, p in enumerate(providers, 1):
+            marker = " [当前]" if p["id"] == state.provider else ""
+            has_key = _provider_has_key(state, p["id"])
+            key_status = f"{GREEN}[已配置]{RESET}" if has_key else f"{RED}[未配置]{RESET}"
+            choices.append((str(i), f"{p['id']}/{p['default_model']} — {p['name']} {key_status}{marker}"))
+        choices.append(("__custom__", "手动输入模型名…"))
+
+        value = ask_choice(
+            "选择要切换的模型",
+            choices,
+            state=state,
+            default_index=0,
+        )
+        if value is None:
             print(f"{DIM}已取消。{RESET}")
             return False
-
-        if not choice:
-            return False
-        arg1 = choice
+        if value == "__custom__":
+            try:
+                value = input(f"\n{YELLOW}输入模型名（回车取消）: {RESET}").strip()
+            except (EOFError, KeyboardInterrupt):
+                value = ""
+            if not value:
+                print(f"{DIM}已取消。{RESET}")
+                return False
+        arg1 = value
 
     # ---------- 执行切换 ----------
     # 支持按编号切换

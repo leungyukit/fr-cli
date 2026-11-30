@@ -98,12 +98,18 @@ class ChatQueueManager:
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def process(self, user_input: str):
-        """添加问题并尝试启动处理"""
+    def process(self, user_input: str) -> int:
+        """添加问题并尝试启动处理。
+
+        Returns:
+            int: 该问题在队列中的位置（1-based）—— 调用方用来告诉用户
+                 "排到了第几位"（队列面板上也是这个序号）。
+        """
         pos = self.add(user_input)
-        if pos > 1:
-            print(f"{DIM}问题已加入队列 (位置: {pos}){RESET}")
+        # ⚠️ 这里**不打印**"已加入队列"—— 提示由调用方（main.py）打印一次即可。
+        # 两处都打印的话，同一件事会出现两行（格式还不一样）。
         self._try_process_next()
+        return pos
 
     def wait_for_complete(self, timeout: float = None) -> bool:
         """等待当前处理完成（不等待队列中的未处理问题）"""

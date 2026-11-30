@@ -169,7 +169,11 @@ def record_audio_macos(output_path: str, duration_sec: int = 0) -> Dict[str, Any
         return {"ok": False, "error": "录音功能仅支持 macOS(后续会扩展)"}
 
     if not shutil.which("ffmpeg") and not shutil.which("sox"):
-        return {"ok": False, "error": "需要安装 ffmpeg 或 sox:brew install ffmpeg"}
+        # v2.8.14：告知之后直接装 —— 不再只丢一句"请自行 brew install"给用户
+        from fr_cli.core.dependency import ensure_system_binary
+        install = ensure_system_binary(["ffmpeg", "sox"], lang="zh")
+        if install.is_fail():
+            return {"ok": False, "error": install.error}
 
     cmd = ["ffmpeg", "-y", "-f", "avfoundation", "-i", ":0"]
     if duration_sec > 0:

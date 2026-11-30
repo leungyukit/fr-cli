@@ -137,5 +137,5 @@ class TestBootstrapShowBanner:
                 mock_init.return_value = cfg
                 with patch("fr_cli.repl.bootstrap.AppState") as MockState:
                     MockState.return_value = MagicMock()
-                    bootstrap(show_logo=False, show_banner=False)
+                    bootstrap(show_banner=False)
         mock_banner.assert_not_called()

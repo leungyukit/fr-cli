@@ -1,5 +1,5 @@
 """
-蜂群任务统一解析器 —— 万法归一
+蜂群任务统一解析器 —— 统一入口
 
 让 Swarm 不仅可以调用 Agent，还可以调用：
 - 内置 Agent（@local / @db / @stock 等）
@@ -301,6 +301,8 @@ class SwarmTaskResolver:
             client=getattr(self.state, "client", None),
             model_name=getattr(self.state, "model_name", None),
             mcp=getattr(self.state, "mcp", None),
+            # v2.8.15:暴露 state —— needs_msgs 工具的 msgs 兜底(registry._resolve_msgs)
+            state=self.state,
         )
 
 

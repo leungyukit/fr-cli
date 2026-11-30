@@ -25,6 +25,7 @@ import getpass
 
 from fr_cli.conf.config import save_config
 from fr_cli.core.llm import list_providers, get_provider_info
+from fr_cli.security.interactive import ask_choice
 from fr_cli.ui.ui import CYAN, RED, YELLOW, GREEN, DIM, RESET, get_display_width
 
 
@@ -66,12 +67,10 @@ def _prompt(label, default=""):
 
 
 def _confirm(text, default=True):
-    """Y/N 确认"""
-    suffix = "[Y/n]" if default else "[y/N]"
-    r = input(f"{YELLOW}{text} {suffix}: {RESET}").strip().lower()
-    if not r:
-        return default
-    return r in ("y", "yes", "是")
+    """是/否确认 —— 统一走方向键选择器（v2.8.15）"""
+    choices = [("y", "是"), ("n", "否")]
+    value = ask_choice(text, choices, default_index=0 if default else 1)
+    return value == "y"
 
 
 def _choose_from_list(prompt, items, *, allow_back=True, allow_custom=False):
@@ -79,37 +78,37 @@ def _choose_from_list(prompt, items, *, allow_back=True, allow_custom=False):
 
     items: list of (id, label) or list of dict{id, label}
 
-    行为:
-      - 数字 → 选中对应项
-      - q → 取消(返回 None,无论 allow_back)
-      - c → 自定义(若 allow_custom=True)
-      - 空 → 取消(若 allow_back) 或 重试(否则)
+    v2.8.15:改为**统一方向键选择**（此前是裸 input() 敲编号/字母）：
+      - ↑↓ 移动 + Enter 确认 → 选中对应项(返回它的下标)
+      - Esc / Ctrl+C / Ctrl+D → 取消(返回 None)
+      - allow_custom=True 时列表末尾追加「自定义输入」项 → 返回 "custom"
     """
-    while True:
-        try:
-            raw = input(f"{YELLOW}{prompt}: {RESET}").strip()
-        except (EOFError, KeyboardInterrupt):
-            print(f"\n{DIM}已取消。{RESET}")
-            return None
-        # q 总是取消,无论是否 allow_back(防止死循环)
-        if raw.lower() == "q":
-            print(f"{DIM}已取消。{RESET}")
-            return None
-        if not raw:
-            if allow_back:
-                print(f"{DIM}已取消。{RESET}")
-                return None
-            print(f"{RED}[x] 请输入有效编号{RESET}")
-            continue
-        if raw.isdigit():
-            idx = int(raw) - 1
-            if 0 <= idx < len(items):
-                return idx
-            print(f"{RED}[x] 编号超出范围 (1-{len(items)}){RESET}")
-            continue
-        if allow_custom and raw.lower() == "c":
-            return "custom"
-        print(f"{RED}[x] 无效输入{RESET}")
+    labels = []
+    for i, it in enumerate(items, 1):
+        if isinstance(it, dict):
+            label = it.get("name") or it.get("id") or f"#{i}"
+        else:
+            label = (it[1] if len(it) > 1 else it[0]) if isinstance(it, (list, tuple)) else str(it)
+        labels.append((str(i), label))
+
+    choices = list(labels)
+    if allow_custom:
+        choices.append(("custom", "自定义输入"))
+
+    value = ask_choice(prompt, choices, default_index=0)
+    if value is None:
+        print(f"{DIM}已取消。{RESET}")
+        return None
+    if value == "custom":
+        return "custom"
+    try:
+        idx = int(value) - 1
+    except (TypeError, ValueError):
+        return None
+    if 0 <= idx < len(items):
+        return idx
+    print(f"{RED}[x] 无效选择{RESET}")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +145,7 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
         _box(
             "步骤 a/6  ·  选择模型供应商",
             [
-                f"{DIM}输入编号选择,或按 q 取消{RESET}",
+                f"{DIM}↑↓ 选择，Enter 确认（Esc 取消）{RESET}",
                 "",
             ],
         )
@@ -159,7 +158,7 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
             compat = (info.get("compat") or "?") if info else "?"
             print(f"  {marker} [{CYAN}{i:>2}{RESET}] {p['id']:<22} {DIM}{_pad(p['name'], 14)} 默认:{default_model:<24} compat:{compat}{RESET}")
 
-        idx = _choose_from_list("供应商编号", providers, allow_back=False)
+        idx = _choose_from_list("选择供应商", providers, allow_back=False)
         if idx is None:
             print(f"{DIM}已取消。{RESET}")
             return cfg
@@ -184,26 +183,19 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
                 "",
             ],
         )
-        print(f"  [{CYAN}1{RESET}] {GREEN}OpenAI 兼容{RESET}    {DIM}(推荐,适用于大多数厂商){RESET}")
-        print(f"  [{CYAN}2{RESET}] {GREEN}Anthropic{RESET}      {DIM}(Claude/Kimi Anthropic 兼容端点){RESET}")
-        print(f"  [{CYAN}q{RESET}] {DIM}取消{RESET}")
-        # 默认值提示
-        default_choice = "1" if default_compat == "openai" else "2"
-        try:
-            raw = input(f"{YELLOW}选择 [1/2] (默认 {default_choice}): {RESET}").strip()
-        except (EOFError, KeyboardInterrupt):
-            print(f"\n{DIM}已取消。{RESET}")
-            return cfg
-        if raw.lower() == "q":
+        # v2.8.15:统一方向键选择（此前是敲 1/2）
+        compat_choice = ask_choice(
+            "选择接口类型",
+            [
+                ("openai", "OpenAI 兼容（推荐，适用于大多数厂商）"),
+                ("anthropic", "Anthropic（Claude/Kimi Anthropic 兼容端点）"),
+            ],
+            default_index=0 if default_compat == "openai" else 1,
+        )
+        if compat_choice is None:
             print(f"{DIM}已取消。{RESET}")
             return cfg
-        if raw == "2":
-            compat = "anthropic"
-        elif raw == "" or raw == "1":
-            compat = "openai"
-        else:
-            print(f"{RED}[x] 无效输入,使用默认 OpenAI 兼容{RESET}")
-            compat = "openai"
+        compat = compat_choice
 
     # =================================================================
     # c. 选择模型
@@ -215,7 +207,7 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
     _box(
         "步骤 c/6  ·  选择模型",
         [
-            f"{DIM}输入编号选择,可输入 c 自定义模型名{RESET}",
+            f"{DIM}↑↓ 选择，Enter 确认（末项可自定义模型名）{RESET}",
             "",
         ],
     )
@@ -223,9 +215,9 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
         for i, m in enumerate(models, 1):
             marker = f" {YELLOW}★ 默认{RESET}" if m == default_model else ""
             print(f"  [{CYAN}{i:>2}{RESET}] {m}{marker}")
-    print(f"  [{CYAN} c{RESET}] {DIM}自定义输入模型名{RESET}")
+    print(f"  {DIM}末项：自定义输入模型名{RESET}")
 
-    idx = _choose_from_list("模型编号", models, allow_back=False, allow_custom=True)
+    idx = _choose_from_list("选择模型", models, allow_back=False, allow_custom=True)
     if idx is None:
         print(f"{DIM}已取消。{RESET}")
         return cfg
@@ -323,13 +315,16 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
         else:
             # 已有 default,询问是否覆盖
             print()
-            print(f"  [{CYAN}1{RESET}] 设为 {GREEN}default{RESET}(覆盖当前 default={existing_default})")
-            print(f"  [{CYAN}2{RESET}] 设为 {GREEN}backup{RESET}(覆盖当前 backup={existing_backup or '(空)'})")
-            print(f"  [{CYAN}3{RESET}] {DIM}仅保存配置,不修改 default/backup{RESET}")
-            try:
-                pick = input(f"{YELLOW}选择 [1/2/3] (默认 2): {RESET}").strip()
-            except (EOFError, KeyboardInterrupt):
-                pick = "2"
+            # v2.8.15:统一方向键选择（此前是敲 1/2/3）
+            pick = ask_choice(
+                "设为 default / backup / 仅保存？",
+                [
+                    ("1", f"设为 default（覆盖当前 default={existing_default}）"),
+                    ("2", f"设为 backup（覆盖当前 backup={existing_backup or '(空)'}）"),
+                    ("3", "仅保存配置,不修改 default/backup"),
+                ],
+                default_index=1,
+            )
             if pick == "1":
                 cfg["default_provider"] = provider_id
                 cfg["provider"] = provider_id
@@ -337,9 +332,12 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
                 print(f"{GREEN}[OK] 已设为默认模型: [{provider_id}] {target_model}{RESET}")
             elif pick == "3":
                 print(f"{DIM}已保存配置,不修改 default/backup{RESET}")
-            else:
+            elif pick == "2":
                 cfg["backup_provider"] = provider_id
                 print(f"{GREEN}[OK] 已设为备用模型: [{provider_id}] {target_model}{RESET}")
+            else:
+                print(f"{DIM}已取消。{RESET}")
+                return cfg
 
     # 标记向导已通过(避免下次启动再次提示)
     cfg["model_wizard_skipped"] = True

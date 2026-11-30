@@ -17,7 +17,6 @@ from fr_cli.ui.ui import CYAN, RED, RESET, DIM, YELLOW
 from fr_cli.repl.commands import (
     _cmd_exit,
     _cmd_shell,
-    _cmd_hanli,
     _cmd_hermes_daemon,
     _cmd_help,
     _cmd_model,
@@ -99,7 +98,6 @@ from fr_cli.repl.queue import handle_queue_command
 COMMAND_ROUTES = {
     "/exit": _cmd_exit,
     "/shell": _cmd_shell,
-    "/hanli": _cmd_hanli,
     "/hermes": _cmd_hermes_daemon,
     "/quit": _cmd_exit,
     "/help": _cmd_help,
@@ -377,26 +375,31 @@ def handle_smart_cmd(state, cmd, u, parts):
             record_command_usage(auto_cmd)
             return COMMAND_ROUTES[auto_cmd](state, [auto_cmd] + parts[1:])
         print(f"{YELLOW}多个命令以 '{letter}' 开头，请选择:{RESET}")
-        for i, c in enumerate(matches, 1):
-            print(f"  [{i}] {CYAN}{c}{RESET}")
+        # 候选列表**必须先打印**。
+        # v2.8.7+:无头模式(bot / 服务端进程)不能等输入 —— 会永久挂起 worker，
+        # 所以无头模式下让调用方（bot）把列表作为回复发回聊天窗口。
+        # ⚠️ 列表打印要放在 headless 判断**之前** —— 否则 bot 拿不到候选，
+        # 只看到一句"请直接输入完整命令名"（列表凭空消失）。
+        for c in matches:
+            print(f"  {CYAN}[{c}]{RESET} {c}")
 
-        # v2.8.7+:无头模式(bot / 服务端进程)不能等 input() —— 会永久挂起 worker。
-        # 直接把候选列出来，让调用方（bot）把列表作为回复发回聊天窗口。
         if is_headless(state):
             print(f"{DIM}无头模式: 请直接输入完整命令名。{RESET}")
             return False
 
-        try:
-            choice = input(f"{YELLOW}编号 (回车取消): {RESET}").strip()
-            if choice.isdigit():
-                idx = int(choice) - 1
-                if 0 <= idx < len(matches):
-                    selected = matches[idx]
-                    from fr_cli.core.recommender import record_command_usage
-                    record_command_usage(selected)
-                    return COMMAND_ROUTES[selected](state, [selected] + parts[1:])
-        except (EOFError, KeyboardInterrupt):
-            print(f"{DIM}已取消。{RESET}")
+        # v2.8.15:统一方向键选择（此前是敲编号）
+        from fr_cli.security.interactive import ask_choice
+        selected = ask_choice(
+            f"多个命令以 '{letter}' 开头，请选择:",
+            [(c, c) for c in matches],
+            state=state,
+            default_index=0,
+        )
+        if selected:
+            from fr_cli.core.recommender import record_command_usage
+            record_command_usage(selected)
+            return COMMAND_ROUTES[selected](state, [selected] + parts[1:])
+        print(f"{DIM}已取消。{RESET}")
         return False
 
     # 3. 其他未知命令 → 先尝试执行引擎

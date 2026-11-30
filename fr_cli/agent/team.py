@@ -14,7 +14,7 @@ Agent Team —— 多 Agent 协作小组
 * ``main`` —— **通用成员**：用全局 LLM 直接完成子任务。**零配置可用**，
   没有自建 Agent 也能开团队。但它是**纯文本**调用，**不调用工具**
   （不读写文件、不执行命令）—— 要干活的子任务得指派给具备工具的 Agent。
-* 具体 Agent 名 —— 本地分身 / 远程 Agent / 内置 Agent（local / remote /
+* 具体 Agent 名 —— 本地 Agent 实例 / 远程 Agent / 内置 Agent（local / remote /
   spider / db / RAG / stock），由 ``fr_cli.agent.client.call_agent`` 统一分发。
 
 开关
@@ -63,6 +63,33 @@ MAX_MEMBER_OUTPUT = 4000
 
 #: 团队整体超时默认值（秒）；config.json 的 agent_team_timeout 可覆盖
 DEFAULT_TEAM_TIMEOUT = 180
+
+#: 团队每次模型调用的 token 预算（拆解 / 成员 / 聚合）
+#:
+#: 推理模型（stepfun step-5 等）的思考与答案**共享** max_tokens 预算 ——
+#: 实测聚合阶段仅思考就吃掉 7131 字符（约 4700 token），默认 4096 会让
+#: 思考把预算用光、答案通道一个字都吐不出来（finish_reason=length）。
+TEAM_MAX_TOKENS = 8192
+
+
+def team_max_tokens(state) -> int:
+    """团队每次模型调用的 token 预算（拆解 / 成员 / 聚合）。
+
+    尊重用户的 ``/limit`` 设置（``/limit 32000`` 时团队不该被压回 8192 ——
+    那只会让聚合更容易被截断），但**不低于** :data:`TEAM_MAX_TOKENS` 下限：
+    推理模型把思考和答案放在同一个预算里，4096 会让思考吃光额度。
+
+    Args:
+        state: AppState（取 ``state.limit``；None / 非法值 → 用默认值）
+    """
+    limit = getattr(state, "limit", None)
+    try:
+        limit = int(limit) if limit else 0
+    except (TypeError, ValueError):
+        limit = 0
+    if limit <= 0:
+        return TEAM_MAX_TOKENS
+    return max(limit, TEAM_MAX_TOKENS)
 
 
 # ============================================================
@@ -195,14 +222,14 @@ def discover_members(state) -> List[Dict[str, str]]:
         "available": True,
     }]
 
-    # 本地分身
+    # 本地 Agent 实例
     try:
         from fr_cli.agent.manager import list_agents
 
         for a in list_agents():
             flags = [k for k in ("persona", "memory", "skills")
                      if a.get(f"has_{k}")]
-            desc = f"本地分身（{'/'.join(flags) if flags else '无设定'}）"
+            desc = f"本地 Agent 实例（{'/'.join(flags) if flags else '无设定'}）"
             members.append({
                 "name": a["name"], "kind": "local", "desc": desc, "available": True,
             })
@@ -317,11 +344,14 @@ class TeamPlanner:
             [{"role": "user", "content": prompt}],
             lang=getattr(self.state, "lang", "zh"),
             provider=getattr(self.state, "provider", None),
+            max_tokens=team_max_tokens(self.state),
         )
         self.last_usage = usage or {}
-        if err:
+        if not text:
+            # 拆解彻底失败（没拿到内容）→ 用兜底方案
             return fallback
-
+        # text 非空但 err 非空 = 拆解被 token 预算截断 —— JSON 多半不完整，
+        # 但仍尝试解析（截断点之前的部分可能已构成可用计划），解析失败再走兜底
         subtasks = self._parse(text, members)
         return subtasks or fallback
 
@@ -484,7 +514,7 @@ class AgentTeam:
         诚实边界：Python 无法强杀线程 —— 超时子任务的线程会继续跑完。
         但这里用 **daemon 线程**而不是 ``ThreadPoolExecutor``：标准库的 worker
         是非 daemon 线程，解释器退出时会 join 它们，于是"超时后进程退不出去"
-        （批处理模式 ``fr-cli -c "/agent_team run ..."`` 直接挂死，实测挂住 15 分钟）。
+        （批处理模式 ``frcli -c "/agent_team run ..."`` 直接挂死，实测挂住 15 分钟）。
         daemon 线程不阻塞退出；代价是进程退出时它会被直接丢弃。
         """
         if not subtasks:
@@ -547,6 +577,10 @@ class AgentTeam:
             "title": subtask.title,
             "member": subtask.member,
             "ok": err is None,
+            # **部分成功**：err 与 out 同时非空 = 产出被 token 预算截断。
+            # 显式标记，而不是靠错误文案匹配 —— 半截产出仍可参与聚合，
+            # 但必须带上"可能不完整"的标注。
+            "truncated": bool(err) and bool(out),
             "output": (out or "")[:MAX_MEMBER_OUTPUT],
             "error": err,
             "usage": usage or {},
@@ -568,6 +602,7 @@ class AgentTeam:
             [{"role": "user", "content": prompt}],
             lang=getattr(self.state, "lang", "zh"),
             provider=getattr(self.state, "provider", None),
+            max_tokens=team_max_tokens(self.state),
         )
 
     def _run_agent(self, member: str, instruction: str) -> Tuple[Optional[str], Optional[str]]:
@@ -583,11 +618,15 @@ class AgentTeam:
 
     def _aggregate(self, user_input: str, results: List[Dict[str, Any]]) -> str:
         """聚合各成员产出为最终答案。"""
-        ok_results = [
-            r for r in results if r.get("ok") and str(r.get("output") or "").strip()
+        # 可用产出：正常的（ok）**以及**被截断但仍有内容的（truncated）——
+        # 后者带着"可能不完整"的标注参与聚合，胜过直接丢弃。
+        usable = [
+            r for r in results
+            if str(r.get("output") or "").strip()
+            and (r.get("ok") or r.get("truncated"))
         ]
 
-        if not ok_results:
+        if not usable:
             # 全军覆没 → 如实报出每个成员的真实错误，不编造结果
             errs = "; ".join(
                 f"{r.get('member')}: {r.get('error') or '无产出'}" for r in results
@@ -595,12 +634,16 @@ class AgentTeam:
             return f"[团队执行失败] {errs or '没有成员产出结果'}"
 
         # 单成员单子任务 → 不必再花一次 LLM 调用做聚合
-        if len(ok_results) == 1 and len(results) == 1:
-            return ok_results[0]["output"]
+        if len(usable) == 1 and len(results) == 1:
+            only = usable[0]
+            if only.get("truncated"):
+                return f"{only['output']}\n\n[该成员产出被截断，内容可能不完整]"
+            return only["output"]
 
         parts = [
             f"### [{r['member']}] {r['title']}\n{r['output']}"
-            for r in ok_results
+            + ("\n（该成员产出被 token 预算截断，可能不完整）" if r.get("truncated") else "")
+            for r in usable
         ]
         prompt = (
             "你是一位高效的协调者。以下是多个成员针对同一任务目标给出的各自独立结果。\n\n"
@@ -619,11 +662,30 @@ class AgentTeam:
             [{"role": "user", "content": prompt}],
             lang=getattr(self.state, "lang", "zh"),
             provider=getattr(self.state, "provider", None),
+            max_tokens=team_max_tokens(self.state),
         )
         self._merge_usage(usage)
-        if err:
-            # 聚合器挂了 → 退回原始产出的拼接（不假装聚合成功）
+        if err and not text:
+            # 聚合器彻底挂了 → 退回原始产出的拼接（不假装聚合成功）
             return "\n\n".join(parts)
+        if err:
+            # 聚合被 token 预算截断 —— **部分成功**：内容保留，但必须标注，
+            # 否则半截聚合会被当成完整结论交给用户
+            return (
+                f"{text}\n\n"
+                f"[聚合结果被截断（{err}），以上内容可能不完整]"
+            )
+
+        # ⚠️ 聚合调用成功 ≠ 结论完整：
+        # 只要**有成员**的产出被截断，最终答案就必须带标注。
+        # 不能依赖 LLM 复述 prompt 里的提示 —— 实测它会直接给
+        # "综合结论：一切正常。"，"截断"二字完全消失（单成员分支会加标注，
+        # 多成员分支不加 → 两条路径行为不一致）。
+        if any(r.get("truncated") for r in usable):
+            return (
+                f"{text}\n\n"
+                f"[部分成员产出被 token 预算截断，以上结论可能不完整]"
+            )
         return text
 
 

@@ -241,6 +241,58 @@ def safe_clear():
     sys.stdout.write("\r\033[K")
     sys.stdout.flush()
 
+
+def set_terminal_title(title: str) -> bool:
+    """设置终端窗口 / 标签标题。
+
+    为什么需要
+    ----------
+    终端默认把标题设成**前台进程名**。fr-cli 是 Python 入口脚本
+    （``pyproject.toml`` 的 ``[project.scripts] frcli = "fr_cli.main:main"``），
+    实际跑的是解释器 —— macOS Terminal / iTerm2 上标签页显示的是
+    ``Python``，完全看不出在跑什么。这里显式发 OSC 序列改成产品名。
+
+    行为边界
+    --------
+    * **非 TTY 不做** —— stdout 被重定向 / 管道 / CI 时绝不写控制序列，
+      否则会把 ``]0;frcli`` 这种垃圾混进输出文件。
+    * **批处理模式不调用**（见 ``main.py``）—— 一次性执行的场景不该改标题。
+    * **不负责还原** —— 终端模拟器（Terminal.app / iTerm2）在前台进程退出、
+      交还给 shell 时会自行恢复成 shell 的标题，硬发 ``OSC 0`` 清空反而
+      会把标题弄成空白。
+
+    Args:
+        title: 标题文本
+
+    Returns:
+        bool: 是否真的设置了标题（非 TTY / 写失败 → False）
+    """
+    if not title:
+        return False
+    try:
+        if not sys.stdout.isatty():
+            return False
+    except Exception:
+        return False
+
+    # 首选 prompt_toolkit —— 它能区分 vt100 / win32 / plain_text 输出，
+    # Windows 上走 SetConsoleTitleW，Linux console 上自动跳过。
+    try:
+        from prompt_toolkit.shortcuts.utils import set_title as _pt_set_title
+        _pt_set_title(title)
+        return True
+    except Exception:
+        pass
+
+    # 兜底：直接发 OSC 0（窗口标题 + 图标标题）
+    try:
+        safe = str(title).replace("\x1b", "").replace("\x07", "")
+        sys.stdout.write(f"\033]0;{safe}\007")
+        sys.stdout.flush()
+        return True
+    except Exception:
+        return False
+
 def is_wide(c):
     """判断字符是否为全角字符（用于显示宽度计算）"""
     import unicodedata
@@ -274,4 +326,4 @@ def center_display(text: str, width: int) -> str:
 
 def print_bye():
     """打印退出动画"""
-    print(f"\n{DIM}欢 迎 下 次 继 续 修 仙{RESET}\n")
+    print(f"\n{DIM}欢 迎 下 次 再 见{RESET}\n")

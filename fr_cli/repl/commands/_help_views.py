@@ -181,9 +181,11 @@ def _print_help(state, topic):
     if is_zh:
         print(f"  {_dim('Ctrl+C')}  清空输入   {_dim('Ctrl+L')}  清屏   {_dim('Ctrl+D')}  退出")
         print(f"  {_dim('e')}        编辑上条   {_dim('r')}        重试   {_dim('u')}        撤销")
+        print(f"  {_dim('Shift+Enter')} 生成中追加到本轮（Ctrl+S 同效）")
     else:
         print(f"  {_dim('Ctrl+C')}  Clear   {_dim('Ctrl+L')}  Clear screen   {_dim('Ctrl+D')}  Exit")
         print(f"  {_dim('e')}        Edit    {_dim('r')}            Retry          {_dim('u')}        Undo")
+        print(f"  {_dim('Shift+Enter')} Inject into current turn while generating (Ctrl+S too)")
     print()
 
     # 底部提示

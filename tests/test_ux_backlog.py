@@ -227,8 +227,13 @@ class TestParallelNativeToolCalls:
 class TestSecurityConfirmLock:
 
     def test_concurrent_confirms_do_not_interleave(self, monkeypatch):
-        """两个线程同时确认时，不能同时占用 input() —— 否则用户的 Y/A/F/N
-        可能落到另一个工具上（安全问题，不只是显示问题）"""
+        """多个线程同时确认时，不能同时占用确认通道 —— 否则用户的 Y/A/F/N
+        可能落到另一个工具上（安全问题，不只是显示问题）
+
+        v2.8.15：确认不再走裸 ``input()``，改走统一方向键入口 ——
+        但**全局确认锁**（``_CONFIRM_LOCK``）还在，串行化语义不变。
+        """
+        import fr_cli.security.security as sec
         from fr_cli.security.security import ask
 
         # 自防御：这两个开关会直接短路 ask()，不能被外部环境带进来
@@ -238,7 +243,7 @@ class TestSecurityConfirmLock:
         state = {"active": 0, "max": 0}
         guard = threading.Lock()
 
-        def fake_input(prompt=""):
+        def fake_choice(*args, **kwargs):
             with guard:
                 state["active"] += 1
                 state["max"] = max(state["max"], state["active"])
@@ -247,7 +252,7 @@ class TestSecurityConfirmLock:
                 state["active"] -= 1
             return "y"
 
-        monkeypatch.setattr("builtins.input", fake_input)
+        monkeypatch.setattr(sec, "_ask_choice", fake_choice)
 
         results = []
         threads = [

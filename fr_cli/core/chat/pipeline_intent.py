@@ -2,8 +2,8 @@
 pipeline 阶段 1+2:intent 判定 + system prompt 组装
 
 从 fr_cli.core.chat.pipeline 拆出(原文件 488 行)。
-- _resolve_intent:    UI 模式 → 工具加载(含 MCP) → intent 判定 → 思维推演
-- _assemble_prompt:   sys_prompt + 工具信息 + 项目上下文 + react 推演结果
+- _resolve_intent:    UI 模式 → 工具加载(含 MCP) → intent 判定 → 思维推理
+- _assemble_prompt:   sys_prompt + 工具信息 + 项目上下文 + react 推理结果
 - _build_tools_info:  工具/Agent/MCP 注入文本 + 双源回答规范
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from fr_cli.core.chat.helpers import fetch_mcp_desc, fetch_mcp_tools
 
 
 def _resolve_intent(state, u, prompt, lang):
-    """根据 UI 模式决定是否注入工具 + 判定 intent + 思维推演"""
+    """根据 UI 模式决定是否注入工具 + 判定 intent + 思维推理"""
     if getattr(state, "ui_mode", "dev") == "chat":
         # 纯对话模式:不注入任何工具
         return "CHAT", [], None
@@ -43,7 +43,7 @@ def _resolve_intent(state, u, prompt, lang):
     else:
         intent = classify_intent(state, u, tools, lang)
 
-    # ---------- 思维推演(CoT / ToT / ReAct)----------
+    # ---------- 思维推理(CoT / ToT / ReAct)----------
     reasoning_text = None
     if state.thinking_mode != "direct":
         from fr_cli.core.thinking import ThinkingEngine
@@ -73,7 +73,7 @@ def _assemble_prompt(state, u, intent, tools, reasoning_text, lang):
 
     system_content = sp + tools_info + state.context_summary + project_ctx
 
-    # 注入思维推演结果(只有 react 模式需要注入 system prompt,CoT/ToT 已经流式展示)
+    # 注入思维推理结果(只有 react 模式需要注入 system prompt,CoT/ToT 已经流式展示)
     if reasoning_text and state.thinking_mode == "react":
         system_content += reasoning_text
 
@@ -118,7 +118,7 @@ def _build_tools_info(state, u, tools, lang):
                 "\"tool\": \"工具名\", \"arguments\": {...}})】\n"
             )
 
-    # 注入本地/远程 Agent 分身
+    # 注入本地/远程 Agent 实例
     try:
         from fr_cli.agent.client import discover_all_agents
         agents = discover_all_agents()

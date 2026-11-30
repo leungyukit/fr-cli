@@ -334,13 +334,18 @@ class TestAnsiLeakUnderPatchStdout:
         输出里本来就没有任何 ESC 而空跑通过(假通过)。
         生产环境里 REPL 启动前 stdout 是真 TTY, fs.CYAN 冻结为 '\033[96m',
         Patch 成真序列正是忠实复现生产状态。
+
+        v2.8.14: 变更摘要渲染在 ``weapon/fs_diff.py`` 里, 那边**独立导入**了
+        颜色常量 —— 只 patch fs 模块的话, 摘要行会漏出裸文本(反而测不到)。
         """
         import fr_cli.weapon.fs as fs_mod
-        monkeypatch.setattr(fs_mod, "CYAN", "\x1b[96m")
-        monkeypatch.setattr(fs_mod, "GREEN", "\x1b[92m")
-        monkeypatch.setattr(fs_mod, "YELLOW", "\x1b[93m")
-        monkeypatch.setattr(fs_mod, "RED", "\x1b[91m")
-        monkeypatch.setattr(fs_mod, "RESET", "\x1b[0m")
+        import fr_cli.weapon.fs_diff as diff_mod
+        for mod in (fs_mod, diff_mod):
+            monkeypatch.setattr(mod, "CYAN", "\x1b[96m")
+            monkeypatch.setattr(mod, "GREEN", "\x1b[92m")
+            monkeypatch.setattr(mod, "YELLOW", "\x1b[93m")
+            monkeypatch.setattr(mod, "RED", "\x1b[91m")
+            monkeypatch.setattr(mod, "RESET", "\x1b[0m")
 
     def test_no_damaged_ansi_when_stdout_is_proxy(self, sandbox, tmp_path, monkeypatch):
         import fr_cli.ui.ui as ui
@@ -371,7 +376,8 @@ class TestAnsiLeakUnderPatchStdout:
         sandbox.write("color.txt", "hello\n", "zh")
 
         out = proxy.text
-        assert "\x1b[96m" in out, f"颜色被误剥: {out!r}"
+        # v2.8.14: 变更摘要行的动作词是绿的（新建 = 增加）
+        assert "\x1b[92m新建" in out, f"颜色被误剥: {out!r}"
         assert "?[" not in out, f"残损 ANSI 泄漏: {out!r}"
 
     def test_replace_preview_also_goes_through_print_styled(self, sandbox, tmp_path, monkeypatch):

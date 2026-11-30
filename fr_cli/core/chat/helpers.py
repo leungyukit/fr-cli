@@ -46,7 +46,15 @@ def auto_compress_messages(state, messages):
 
 
 def record_usage(state, usage):
-    """记录 LLM 单次调用的 token 用量 + 估算费用。"""
+    """记录 LLM 单次调用的 token 用量 + 估算费用。
+
+    ⚠️ 这里必须按 :meth:`UsageTracker.record` 的**真实签名**传参 ——
+    此前传的是 ``usage=usage``，与 ``record(provider, model, prompt_tokens,
+    completion_tokens, total_tokens=None)`` 对不上 → TypeError，
+    而外层的 ``except Exception: pass`` 把它**静默吞掉**：
+    主对话路径（pipeline_respond 的 4 个调用点）的 token 用量一条都没记上，
+    ``/usage`` 永远显示 0。签名不匹配比不记还糟 —— 它让整条链路看起来是通的。
+    """
     try:
         from fr_cli.core.usage import UsageTracker
         tracker = getattr(state, "usage", None)
@@ -54,10 +62,17 @@ def record_usage(state, usage):
             tracker = UsageTracker()
             state.usage = tracker
         provider = getattr(state, "provider", "") or ""
+        usage = usage or {}
+        # 兼容两种命名：多数 provider 给 prompt/completion，个别给 input/output
+        prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
+        completion_tokens = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
+        total_tokens = usage.get("total_tokens")
         tracker.record(
             provider=provider,
             model=getattr(state, "model_name", "") or "",
-            usage=usage,
+            prompt_tokens=int(prompt_tokens),
+            completion_tokens=int(completion_tokens),
+            total_tokens=int(total_tokens) if total_tokens else None,
         )
     except Exception:
         pass
@@ -202,7 +217,7 @@ def fetch_mcp_desc(mcp_manager) -> str:
             lines.append(f"    调用: 【调用：{mcp_tool_name(server, name)}({{...}})】")
         if not lines:
             return ""
-        return "\n=== MCP 外部神通 ===\n" + "\n".join(lines)
+        return "\n=== MCP 外部工具 ===\n" + "\n".join(lines)
     except Exception:
         return ""
 

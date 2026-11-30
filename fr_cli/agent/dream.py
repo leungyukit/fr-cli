@@ -1,5 +1,5 @@
 """
-MasterAgent Dream 梦境模块 —— 凡人元神入定
+MasterAgent Dream 梦境模块 —— 空闲时的记忆整理
 
 参考 OpenClaw/HermesAgent 的"梦境整理"机制：
   - 用户空闲时（默认 30 分钟无新交互），主动触发
@@ -59,7 +59,7 @@ def _append_dream_log(markdown_section):
     log_path = DREAM_LOG_FILE()
     if not log_path.exists():
         log_path.write_text(
-            "# 凡人元神 · 梦境档案\n\n"
+            "# 长期记忆 · 梦境档案\n\n"
             "> 自动整理 MasterAgent 的长期记忆。每节梦境对应一次整理。\n\n",
             encoding="utf-8",
         )
@@ -95,7 +95,7 @@ def _summarize_interactions_for_prompt(interactions):
     return "\n".join(lines)
 
 
-DREAM_PROMPT_ZH = """你是凡人元神的「梦中书」，负责在 MasterAgent 空闲时整理记忆。
+DREAM_PROMPT_ZH = """你是核心的「梦中书」，负责在 MasterAgent 空闲时整理记忆。
 
 # 近期交互（按时间顺序）
 {interactions}

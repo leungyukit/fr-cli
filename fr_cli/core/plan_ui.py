@@ -12,7 +12,7 @@ Plan mode UI 增强 —— 彩色 + 进度条 + 步骤状态
 依赖:ANSI 颜色常量和 NO_COLOR 环境变量检查。
 """
 import os
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Any, Optional, Tuple
 
 # ANSI 颜色(参考 fr_cli/ui/ui.py)
 try:
@@ -38,6 +38,118 @@ def _color(text: str, color: str) -> str:
     if os.environ.get("NO_COLOR"):
         return text
     return f"{color}{text}{RESET}"
+
+
+# ------------------------------------------------------------------
+# 步骤状态符号 —— 单一真相源
+# ------------------------------------------------------------------
+# 计划模式有三处渲染：计划预览(审批前) / 执行中(流式) / 执行汇总(收尾)。
+# 此前三处各写各的，且 pending/running 的图标干脆是空字符串 ——
+# 用户看到"一列步骤长得一模一样"，分不清哪些做完了、哪些还没开始。
+# 现在统一到下面这张表：同一状态在任何地方都是同一个符号 + 同一个颜色。
+#
+#   ○ 待执行   ◐ 执行中   ● 完成   ✗ 失败   ⊘ 跳过
+#
+# 符号用几何/符号区 Unicode 字符：终端字体普遍有，不会像 emoji 那样
+# 占两格宽度（宽度错位会让框线对不齐）。
+STEP_STATUS_SPECS = {
+    "pending":   ("○", DIM,    "待执行"),
+    "running":   ("◐", CYAN,   "执行中"),
+    "completed": ("●", GREEN,  "完成"),
+    "failed":    ("✗", RED,    "失败"),
+    "skipped":   ("⊘", YELLOW, "跳过"),
+}
+
+# 未知状态的回退（不抛异常，避免渲染层把整个计划渲染搞崩）
+_DEFAULT_STATUS_SPEC = ("?", WHITE, "未知")
+
+#: 英文标签（图例用）
+_STATUS_LABELS_EN = {
+    "pending": "pending",
+    "running": "running",
+    "completed": "done",
+    "failed": "failed",
+    "skipped": "skipped",
+}
+
+
+def step_status_spec(status: str):
+    """取状态对应的 (符号, 颜色, 中文标签)。
+
+    Args:
+        status: pending / running / completed / failed / skipped
+
+    Returns:
+        tuple[str, str, str]: (符号, ANSI 颜色, 中文标签)
+    """
+    return STEP_STATUS_SPECS.get(status, _DEFAULT_STATUS_SPEC)
+
+
+def render_status_icon(status: str, use_color: bool = True) -> str:
+    """渲染带色的状态符号。
+
+    Args:
+        status: 状态名
+        use_color: False 时只返回纯符号（无 ANSI），便于断言与落盘
+    """
+    icon, color, _ = step_status_spec(status)
+    if not use_color:
+        return icon
+    return _color(icon, color)
+
+
+def render_status_legend(lang: str = "zh") -> str:
+    """渲染状态图例（一行说明每个符号的含义）"""
+    order = ["pending", "running", "completed", "failed", "skipped"]
+    parts = []
+    for st in order:
+        icon, color, zh_label = step_status_spec(st)
+        label = zh_label if lang == "zh" else _STATUS_LABELS_EN.get(st, st)
+        parts.append(f"{_color(icon, color)} {label}")
+    return "  ".join(parts)
+
+
+def render_step_checklist(plan: Dict[str, Any], statuses: List[str],
+                          results: Optional[List[Tuple[bool, str]]] = None,
+                          lang: str = "zh", use_color: bool = True) -> str:
+    """渲染带状态符号的完整步骤清单。
+
+    每个步骤一行：状态符号 + 步骤号 + 工具名 + 描述；
+    若给了 results，每步下面再缩进一行结果摘要。
+
+    statuses 与 plan["steps"] 等长；缺失的按 pending 处理。
+
+    Args:
+        plan: {goal, steps, summary}
+        statuses: 每步的状态名列表
+        results: [(success, text), ...] 可选 —— 与 statuses 等长的执行结果
+        lang: zh/en
+        use_color: 是否着色
+    """
+    steps = plan.get("steps", []) or []
+    lines = []
+    total = len(steps)
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict):
+            step = {}
+        status = statuses[i] if i < len(statuses) else "pending"
+        icon = render_status_icon(status, use_color)
+        # ⚠️ 用 ``or "?"``：``tool: None`` 是**显式存在**的键，
+        # ``dict.get("tool", "?")`` 的默认值对它不生效 → 会渲染出 "None"。
+        tool = step.get("tool") or "?"
+        desc = step.get("description", step.get("desc", ""))
+        tool_text = _color(tool, CYAN + BOLD) if use_color else tool
+        text = f"  {icon} {_color(f'[{i + 1}/{total}]', BOLD)} {tool_text}"
+        if desc:
+            text += f"  {desc}"
+        lines.append(text)
+        # 结果摘要（缩进一行，跟在对应步骤下面）
+        if results is not None and i < len(results):
+            _, raw = results[i]
+            preview = (raw or "").strip().split("\n")[0][:100] if raw else ""
+            if preview:
+                lines.append(f"        {_color(preview, DIM)}")
+    return "\n".join(lines)
 
 
 def _step_estimate(tool_name: str) -> int:
@@ -150,16 +262,17 @@ def render_plan_beautiful(plan: Dict[str, Any], lang: str = "zh",
             lines.append("")
 
             for i, step in enumerate(steps, 1):
-                tool = step.get("tool", "?")
+                tool = step.get("tool") or "?"
                 desc = step.get("description", step.get("desc", ""))
                 params = step.get("params", {})
 
-                # 步骤图标
+                # 步骤图标：审批阶段一律是"待执行"（○）
+                status_icon = render_status_icon("pending")
                 step_num = _color(f"[{i}/{len(steps)}]", YELLOW)
                 tool_text = _color(tool, CYAN + BOLD)
                 est = _format_time(_step_estimate(tool))
 
-                lines.append(f"  {step_num} {tool_text} {_color(f'(~{est})', DIM)}")
+                lines.append(f"  {status_icon} {step_num} {tool_text} {_color(f'(~{est})', DIM)}")
                 if desc:
                     lines.append(f"       {_color(desc, WHITE)}")
                 if params:
@@ -179,6 +292,9 @@ def render_plan_beautiful(plan: Dict[str, Any], lang: str = "zh",
                 if i < len(steps):
                     lines.append(_color("       │", DIM))
                     lines.append(_color("       ▼", DIM))
+            lines.append("")
+            # 状态图例：告诉用户每个符号什么意思
+            lines.append(_color("  图例:", DIM) + " " + render_status_legend(lang))
             lines.append("")
 
         # Action prompt
@@ -230,14 +346,9 @@ def render_execution_progress(step_idx: int, total_steps: int,
         filled = int(bar_len * percent / 100)
         bar = "█" * filled + "░" * (bar_len - filled)
 
-        status_icons = {
-            "pending": ("", YELLOW, "等待"),
-            "running": ("", CYAN, "执行中"),
-            "completed": ("[OK]", GREEN, "完成"),
-            "failed": ("[x]", RED, "失败"),
-            "skipped": ("[>>]", DIM, "跳过"),
-        }
-        icon, color, label = status_icons.get(status, ("?", WHITE, status))
+        # 状态图标统一走 STEP_STATUS_SPECS（pending/running 此前是空字符串，
+        # 未开始和进行中的步骤在终端上完全看不出区别）
+        icon, color, label = step_status_spec(status)
 
         lines = []
         lines.append(_color(f"[{step_idx}/{total_steps}]", BOLD) +
@@ -276,13 +387,13 @@ def render_execution_summary(results: List[Tuple[bool, str]],
         header = "执行完成"
         success_label = "成功"
         failed_label = "失败"
-        details_label = "步骤详情"
+        steps_label = "步骤"
         next_label = "下一步"
     else:
         header = "Execution Complete"
         success_label = "Success"
         failed_label = "Failed"
-        details_label = "Step details"
+        steps_label = "Steps"
         next_label = "Next"
 
     lines = []
@@ -308,21 +419,28 @@ def render_execution_summary(results: List[Tuple[bool, str]],
     lines.append(f"  [{_color(bar, bar_color)}] {percent:.0f}%")
     lines.append("")
 
-    # 步骤详情
-    if results:
-        lines.append(_color(f"  {details_label}:", BOLD))
-        steps = plan.get("steps", [])
-        for i, (ok, text) in enumerate(results, 1):
-            tool = steps[i-1].get("tool", "?") if i-1 < len(steps) else "?"
-            icon = "[OK]" if ok else "[x]"
-            color = GREEN if ok else RED
-            lines.append(f"    {_color(icon, color)} "
-                        f"{_color(f'[{i}/{total}]', BOLD)} "
-                        f"{_color(tool, CYAN)}")
-            preview = text.strip().split("\n")[0][:100] if text else ""
-            if preview:
-                lines.append(f"        {_color(preview, DIM)}")
-        lines.append("")
+    # 步骤清单
+    # ⚠️ 这段文本是**回喂给 AI 的工具结果**（exit_plan_mode 的返回值），
+    # 不是给人看的终端 —— 终端侧的完整清单已由 execute_plan 打印过。
+    #
+    # 此前这里只列**失败**步骤 → AI 既不知道哪些工具成功了，也拿不到成功步骤
+    # 的产出摘要（实测 web_search / write_file 全都不在文本里）。
+    # 这里给 AI 一份**完整但紧凑**的清单：每步一行符号 + 工具名 + 产出首行。
+    steps = plan.get("steps", [])
+    lines.append(_color(f"  {steps_label}:", BOLD))
+    for i, (ok, text) in enumerate(results, 1):
+        # ⚠️ 用 ``or "?"``：``tool: None`` 是**显式存在**的键，
+        # ``dict.get("tool", "?")`` 的默认值对它不生效 → 会渲染出 "None"。
+        tool = (steps[i - 1].get("tool") or "?") if i - 1 < len(steps) else "?"
+        # 与计划预览/执行中同一套符号：● 成功 / ✗ 失败
+        icon, icon_color, _ = step_status_spec("completed" if ok else "failed")
+        lines.append(f"    {_color(icon, icon_color)} "
+                     f"{_color(f'[{i}/{total}]', BOLD)} "
+                     f"{_color(tool, CYAN)}")
+        preview = text.strip().split("\n")[0][:100] if text else ""
+        if preview:
+            lines.append(f"        {_color(preview, DIM)}")
+    lines.append("")
 
     # 下一步建议
     if failed == 0:

@@ -1,5 +1,5 @@
 """
-MCP 工具接入统一注册表 —— 让 AI 能像调内置工具一样调用 MCP 外部神通。
+MCP 工具接入统一注册表 —— 让 AI 能像调内置工具一样调用 MCP 外部工具。
 
 三种调用形态:
 
@@ -170,7 +170,7 @@ def make_mcp_handler(server_name: str, tool_name: str,
 
 @register(
     name="mcp_tool",
-    description="调用 MCP 外部神通工具(通用入口: server + tool + arguments)",
+    description="调用 MCP 外部工具(通用入口: server + tool + arguments)",
     params={"server": str, "tool": str, "arguments": dict},
     security="sec_exec",
     aliases=["/mcp_tool"],

@@ -3,21 +3,30 @@
 当用户首次使用需配置的功能时，通过交互式向导引导配置并保存。
 """
 from fr_cli.conf.config import save_config
+from fr_cli.security.interactive import ask_choice
 from fr_cli.ui.ui import CYAN, GREEN, YELLOW, RED, DIM, RESET
 
 
 def _prompt(text, default=""):
-    """带默认值的输入提示"""
+    """带默认值的输入提示（自由文本输入 —— 不是选项选择，仍用 input()）"""
     if default:
         val = input(f"{CYAN}{text} [{default}]: {RESET}").strip()
         return val if val else default
     return input(f"{CYAN}{text}: {RESET}").strip()
 
 
-def _confirm(text):
-    """Y/N 确认，默认 Y"""
-    r = input(f"{YELLOW}{text} (Y/n): {RESET}").strip().lower()
-    return r in ("", "y", "yes", "是")
+def _confirm(text, default_yes=True, lang="zh"):
+    """是/否确认 —— 统一走方向键选择器（v2.8.15）。
+
+    此前是裸 ``input()`` 敲 Y/N；项目已统一为"只留方向键"，交互由
+    ``security.interactive.ask_choice`` 负责分流（主线程 / 后台线程 / 非交互）。
+    """
+    choices = [
+        ("y", "是" if lang == "zh" else "Yes"),
+        ("n", "否" if lang == "zh" else "No"),
+    ]
+    value = ask_choice(text, choices, lang=lang, default_index=0 if default_yes else 1)
+    return value == "y"
 
 
 # ── 邮件服务商预设 ──
@@ -39,26 +48,29 @@ def mail_wizard(cfg, lang="zh"):
     """
     uf = lang == "zh"
     print(f"\n{YELLOW}{'[!] 邮件功能尚未配置' if uf else '[!] Mail not configured'}{RESET}")
-    if not _confirm("启动配置向导?" if uf else "Launch setup wizard?"):
+    if not _confirm("启动配置向导?" if uf else "Launch setup wizard?", lang=lang):
         return False, cfg
 
-    print(f"\n{CYAN}{'选择邮箱服务商:' if uf else 'Select mail provider:'}{RESET}")
-    for k, v in MAIL_PRESETS.items():
-        print(f"  [{k}] {v['name']}")
-    print(f"  [6] {'自定义' if uf else 'Custom'}")
-
-    choice = _prompt("选择" if uf else "Choice", "1")
+    # v2.8.15：编号选择 → 统一方向键选择器（选项值即原来的编号）
+    choices = [(k, v["name"]) for k, v in MAIL_PRESETS.items()]
+    choices.append(("6", "自定义" if uf else "Custom"))
+    choice = ask_choice(
+        "选择邮箱服务商:" if uf else "Select mail provider:",
+        choices,
+        lang=lang,
+        default_index=0,
+    )
+    if choice is None:
+        print(f"{DIM}{'已取消。' if uf else 'Cancelled.'}{RESET}")
+        return False, cfg
     if choice in MAIL_PRESETS:
         preset = MAIL_PRESETS[choice]
         imap_server = preset["imap"]
         smtp_server = preset["smtp"]
         print(f"{DIM}  IMAP: {imap_server} | SMTP: {smtp_server}{RESET}")
-    elif choice == "6":
+    else:
         imap_server = _prompt("IMAP 服务器" if uf else "IMAP server")
         smtp_server = _prompt("SMTP 服务器" if uf else "SMTP server")
-    else:
-        print(f"{RED}{'[x] 无效选择' if uf else '[x] Invalid choice'}{RESET}")
-        return False, cfg
 
     import getpass
     email = _prompt("邮箱地址" if uf else "Email address")
@@ -109,19 +121,21 @@ def disk_wizard(cfg, lang="zh"):
     """
     uf = lang == "zh"
     print(f"\n{YELLOW}{'[!] 云盘功能尚未配置' if uf else '[!] Cloud disk not configured'}{RESET}")
-    if not _confirm("启动配置向导?" if uf else "Launch setup wizard?"):
+    if not _confirm("启动配置向导?" if uf else "Launch setup wizard?", lang=lang):
         return False, cfg
 
-    print(f"\n{CYAN}{'选择云盘类型:' if uf else 'Select cloud type:'}{RESET}")
-    for k, v in DISK_PRESETS.items():
-        print(f"  [{k}] {v['name']}")
-
-    choice = _prompt("选择" if uf else "Choice", "1")
-    if choice in DISK_PRESETS:
-        disk_type = DISK_PRESETS[choice]["type"]
-    else:
+    # v2.8.15：编号选择 → 统一方向键选择器
+    choices = [(k, v["name"]) for k, v in DISK_PRESETS.items()]
+    choice = ask_choice(
+        "选择云盘类型:" if uf else "Select cloud type:",
+        choices,
+        lang=lang,
+        default_index=0,
+    )
+    if choice is None or choice not in DISK_PRESETS:
         print(f"{RED}{'[x] 无效选择' if uf else '[x] Invalid choice'}{RESET}")
         return False, cfg
+    disk_type = DISK_PRESETS[choice]["type"]
 
     # 阿里云盘配置（扫码登录）
     if disk_type == "aliyundrive":

@@ -187,7 +187,7 @@ class AppStateCoreMixin:
         self.security = SecurityManager(self.lang, cfg)
         self.mcp = MCPManager(cfg=cfg)
         # v2.8.7+:把 MCP 工具接入统一注册表 —— AI 可直接用
-        # 【调用：mcp_<server>_<tool>({...})】调用外部神通,
+        # 【调用：mcp_<server>_<tool>({...})】调用外部工具,
         # 不再只能走 mcp:server/tool 前缀(蜂群)或 mcp_call 通用入口。
         #
         # **在后台线程里做**:MCP server 可能不可达,实时发现每个 server 最多

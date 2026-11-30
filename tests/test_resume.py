@@ -121,27 +121,64 @@ class TestLoadLastN(unittest.TestCase):
 
 
 class TestAskChoice(unittest.TestCase):
+    """会话恢复的选择入口（v2.8.15：统一方向键，不再读 stdin）
+
+    此前是裸 ``input()`` 敲 ``[y/n/s]``；现在走统一入口 ``ask_choice``，
+    交互是 ↑↓ 移动 + Enter 确认。
+    """
+
+    @staticmethod
+    def _asker(value):
+        """造一个注入用的选择函数（记录调用参数）"""
+
+        def _fn(desc, choices, **kwargs):
+            _fn.calls.append((desc, choices, kwargs))
+            return value
+
+        _fn.calls = []
+        return _fn
+
     def test_y(self):
-        self.assertEqual(ask_resume_choice(prompt_input=lambda _: "y"), "y")
+        self.assertEqual(ask_resume_choice(asker=self._asker("y")), "y")
 
     def test_n(self):
-        self.assertEqual(ask_resume_choice(prompt_input=lambda _: "n"), "n")
-
-    def test_enter(self):
-        self.assertEqual(ask_resume_choice(prompt_input=lambda _: ""), "y")
+        self.assertEqual(ask_resume_choice(asker=self._asker("n")), "n")
 
     def test_s(self):
-        self.assertEqual(ask_resume_choice(prompt_input=lambda _: "s"), "s")
+        self.assertEqual(ask_resume_choice(asker=self._asker("s")), "s")
+
+    def test_cancel_returns_none(self):
+        """取消（Esc / Ctrl+C / 非交互）→ None，调用方按跳过处理"""
+        self.assertIsNone(ask_resume_choice(asker=self._asker(None)))
+
+    def test_unknown_value_returns_none(self):
+        """无法识别的选择 → None（不猜）"""
+        self.assertIsNone(ask_resume_choice(asker=self._asker("zzz")))
+
+    def test_choices_are_the_three_options(self):
+        asker = self._asker("y")
+        ask_resume_choice(asker=asker)
+        desc, choices, kwargs = asker.calls[0]
+        self.assertEqual([v for v, _label in choices], ["y", "n", "s"])
+        # 默认选中第一项（继续上次会话）
+        self.assertEqual(kwargs["default_index"], 0)
+        self.assertTrue(desc)
+
+    def test_english_labels(self):
+        asker = self._asker("y")
+        ask_resume_choice(asker=asker, lang="en")
+        _desc, choices, _kwargs = asker.calls[0]
+        self.assertIn("resume", choices[0][1].lower())
 
     def test_eof(self):
-        def raise_eof(_):
+        def raise_eof(*_a, **_k):
             raise EOFError
-        self.assertIsNone(ask_resume_choice(prompt_input=raise_eof))
+        self.assertIsNone(ask_resume_choice(asker=raise_eof))
 
     def test_keyboard_interrupt(self):
-        def raise_kb(_):
+        def raise_kb(*_a, **_k):
             raise KeyboardInterrupt
-        self.assertIsNone(ask_resume_choice(prompt_input=raise_kb))
+        self.assertIsNone(ask_resume_choice(asker=raise_kb))
 
 
 if __name__ == "__main__":

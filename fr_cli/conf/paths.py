@@ -46,6 +46,9 @@ def __getattr__(name):
         return _root_holder.value / "config.json.bak"
     if name == "CONTEXT_FILE":
         return _root_holder.value / "context.json"
+    if name == "UPDATE_CHECK_FILE":
+        # 启动时 PyPI 更新检测的状态（运行时状态，不是配置）
+        return _root_holder.value / "update_check.json"
     if name == "MODELS_YAML":
         return _root_holder.value / "models.yaml"
 
@@ -187,7 +190,7 @@ def _migration_map():
         Path.home() / ".fr_cli_sessions": root / "sessions" / "auto",
         # 插件
         Path.home() / ".zhipu_cli_plugins": root / "plugins",
-        # Agent 分身
+        # Agent 实例
         Path.home() / ".fr_cli_agents": root / "agents",
         # MasterAgent
         Path.home() / ".fr_cli_master": root / "master",

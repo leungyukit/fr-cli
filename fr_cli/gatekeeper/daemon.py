@@ -124,7 +124,7 @@ def _reload_cron_jobs(cron_mgr, daemon_cfg, state):
 
 
 def _reload_agent_crons(cron_mgr, daemon_cfg, state):
-    """热重载 Agent 分身定时任务：对比当前运行任务与配置文件，增删同步。"""
+    """热重载 Agent 实例定时任务：对比当前运行任务与配置文件，增删同步。"""
     import copy
     cfg_jobs = daemon_cfg.get("agent_crons", [])
     # 深拷贝避免修改原始配置 dict，防止无限重载循环
@@ -181,7 +181,7 @@ def _init_services(daemon_cfg):
         except Exception:
             pass
 
-    # 恢复 Agent 分身定时任务（需要 AppState）
+    # 恢复 Agent 实例定时任务（需要 AppState）
     agent_crons = daemon_cfg.get("agent_crons", [])
     for job in agent_crons:
         try:

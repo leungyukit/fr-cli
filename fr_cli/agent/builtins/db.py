@@ -287,9 +287,21 @@ def _setup_wizard(lang="zh"):
         print(f"{YELLOW}别名不能为空。{RESET}")
         return
 
-    db_type = input(f"{DIM}数据库类型 (mysql/postgresql/sqlserver/oracle) [mysql]: {RESET}").strip() or "mysql"
-    if db_type not in ("mysql", "postgresql", "sqlserver", "oracle"):
-        print(f"{YELLOW}不支持的数据库类型。{RESET}")
+    # v2.8.15:数据库类型是**固定枚举** → 统一方向键选择（此前是敲类型名）
+    from fr_cli.security.interactive import ask_choice
+    from fr_cli.ui.ui import print_styled
+    db_type = ask_choice(
+        "数据库类型",
+        [
+            ("mysql", "mysql"),
+            ("postgresql", "postgresql"),
+            ("sqlserver", "sqlserver"),
+            ("oracle", "oracle"),
+        ],
+        default_index=0,
+    )
+    if db_type is None:
+        print_styled(f"{YELLOW}已取消。{RESET}")
         return
 
     host = input(f"{DIM}主机地址 [localhost]: {RESET}").strip() or "localhost"

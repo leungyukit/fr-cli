@@ -78,7 +78,7 @@ class TestForeverConfirm:
         assert ok is False
 
     def test_forever_confirm_persists_to_config(self, tmp_path, monkeypatch):
-        """'f' 输入应持久化到 config['auto_confirm']"""
+        """'f' 选择应持久化到 config['auto_confirm']"""
         # 用临时 config 文件
         config_file = tmp_path / "config.json"
         config_file.write_text("{}", encoding="utf-8")
@@ -86,7 +86,8 @@ class TestForeverConfirm:
         # 通过 monkeypatch paths 模块的 _root_holder 让所有路径都指向 tmp
         monkeypatch.setattr(paths._root_holder, "value", tmp_path)
 
-        with patch("builtins.input", return_value="f"):
+        # v2.8.15:确认走统一方向键入口,patch _ask_choice 模拟用户选择
+        with patch("fr_cli.security.security._ask_choice", return_value="f"):
             ok, s, f = ask("sec_read", "/tmp/x", "zh", {}, {}, {"auto_confirm": {}})
         assert ok is True
         assert f.get("sec_read") is True
@@ -108,40 +109,43 @@ class TestSessionConfirm:
         """session 放行只对当前 sec_* 类别"""
         sconfirm = {"sec_read": True}
         # sec_exec 没被 session 放行,需要询问
-        with patch("builtins.input", return_value="n"):
+        with patch("fr_cli.security.security._ask_choice", return_value="n"):
             ok, _, _ = ask("sec_exec", "ls", "zh", {}, sconfirm, {})
         assert ok is False
 
     def test_session_confirm_true_means_all(self):
         """sconfirm=True 表示所有类别放行(旧版兼容)"""
-        with patch("builtins.input", side_effect=AssertionError("should not prompt")):
+        with patch("fr_cli.security.security._ask_choice",
+                   side_effect=AssertionError("should not prompt")):
             ok, s, f = ask("sec_exec", "ls", "zh", {}, True, {})
         assert ok is True
 
 
 class TestUserInput:
+    """用户选择（v2.8.15：统一方向键，patch ``_ask_choice`` 模拟）"""
 
     def test_user_yields_yes(self):
-        with patch("builtins.input", return_value="y"):
+        with patch("fr_cli.security.security._ask_choice", return_value="y"):
             ok, _, _ = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
         assert ok is True
 
     def test_user_yields_no(self):
-        with patch("builtins.input", return_value="n"):
+        with patch("fr_cli.security.security._ask_choice", return_value="n"):
             ok, _, _ = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
         assert ok is False
 
     def test_user_a_marks_session(self):
-        """输入 'a' 应仅对当前 sec_* 类别标记 session 放行"""
-        with patch("builtins.input", return_value="a"):
+        """选择 'a' 应仅对当前 sec_* 类别标记 session 放行"""
+        with patch("fr_cli.security.security._ask_choice", return_value="a"):
             ok, s, f = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
         assert ok is True
         assert s.get("sec_read") is True
         # 其他 sec_* 不被影响
         assert s.get("sec_write") is None or s.get("sec_write") is False
 
-    def test_empty_input_treated_as_no(self):
-        with patch("builtins.input", return_value=""):
+    def test_cancel_treated_as_no(self):
+        """取消（Esc / Ctrl+C / 非交互）→ 按拒绝处理（fail-closed）"""
+        with patch("fr_cli.security.security._ask_choice", return_value=None):
             ok, _, _ = ask("sec_read", "/tmp/x", "zh", {}, {}, {})
         assert ok is False
 

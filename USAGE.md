@@ -21,28 +21,28 @@
 - [2. 快速开始](#2-快速开始)
 - [3. 模型与提供商配置](#3-模型与提供商配置)
 - [4. REPL 基本使用](#4-repl-基本使用)
-- [5. 文件操作(洞府)](#5-文件操作洞府)
-- [6. 会话管理(轮回)](#6-会话管理轮回)
+- [5. 文件操作](#5-文件操作)
+- [6. 会话管理](#6-会话管理)
 - [7. 多模态:图片 / Excel / CSV / OCR](#7-多模态图片--excel--csv--ocr)
-- [8. Shell 与系统命令(破壁)](#8-shell-与系统命令破壁)
+- [8. Shell 与系统命令](#8-shell-与系统命令)
 - [9. 内置 Agent(`@local` `@remote` `@db` `@spider` `@RAG` `@stock`)](#9-内置-agent)
-- [10. 自定义 Agent 分身](#10-自定义-agent-分身)
+- [10. 自定义 Agent 实例](#10-自定义-agent-实例)
 - [11. MasterAgent 自我进化主控](#11-masteragent-自我进化主控)
 - [12. 蜂群协作(Swarm)](#12-蜂群协作swarm)
-- [13. 邮件(邮差 + M365)](#13-邮件邮差--m365)
-- [14. 阿里云盘(腾云)](#14-阿里云盘腾云)
+- [13. 邮件与 M365](#13-邮件与-m365)
+- [14. 阿里云盘](#14-阿里云盘)
 - [15. RAG 本地知识库](#15-rag-本地知识库)
-- [16. MCP 外部神通](#16-mcp-外部神通)
+- [16. MCP 外部工具](#16-mcp-外部工具)
 - [17. 动态构建(`/build`)](#17-动态构建build)
 - [18. 思维模式:`/mode` 与计划模式](#18-思维模式mode-与计划模式)
 - [19. Hermes 后台自治引擎](#19-hermes-后台自治引擎)
 - [20. 上下文压缩](#20-上下文压缩)
-- [21. 定时任务(结界)与 Gatekeeper 守护](#21-定时任务结界-与-gatekeeper-守护)
+- [21. 定时任务与 Gatekeeper 守护](#21-定时任务与-gatekeeper-守护)
 - [22. 安全机制与自治模式](#22-安全机制与自治模式)
 - [23. Web 控制台](#23-web-控制台)
 - [24. 系统状态 / 用量统计 / 错误报告](#24-系统状态--用量统计--错误报告)
-- [25. 插件(法宝)系统](#25-插件法宝系统)
-- [26. 本机应用启动(驭器)](#26-本机应用启动驭器)
+- [25. 插件系统](#25-插件系统)
+- [26. 本机应用启动](#26-本机应用启动)
 - [27. 配置参考(`~/.fr_cli/config.json`)](#27-配置参考)
 - [28. 高级用法与脚本调用](#28-高级用法与脚本调用)
 - [29. 故障排查](#29-故障排查)
@@ -103,31 +103,42 @@ pip install pillow                             # 图像
 ### 2.1 首次启动
 
 ```bash
-fr-cli
+frcli
 ```
 
 首次启动会进入交互式配置向导,提示你选择提供商、模型、设置 API Key。
 
-启动时默认打印韩立字符画(半块真彩色半身像 56×80):
-- `fr-cli -noart` 跳过字符画,只显示信息框
-- 配置 `startup_art: false`(配置目录见 5.5)永久关闭
-- 终端高度不足时自动跳过,不会撑破布局
-- REPL 内 `/hanli` 重看半身像,`/hanli full` 看完整立绘(72×103)
+启动画面是一个信息框(模型 / 目录 / 会话 / tokens / mode),
+首次启动还会多一张快速上手卡片。不含任何角色形象 ——
+韩立 ASCII 画像已于 2.8.14 彻底移除。
+
+> 破坏性变更(2.8.14):`-logo`、`-noart` 两个参数与 `/hanli` 命令**均已删除**。
+> 老脚本里若还带着 `frcli -noart`,现在会报「unrecognized arguments」并退出 ——
+> 去掉这个参数即可(它本来就什么都不做)。
+
+启动时还会顺手查一下 PyPI 上有没有新版本:
+- **已是最新版本 → 完全静默**,不提示也不输出
+- 有新版 → 问你「是否现在更新到 X?」(方向键选择,↑↓ 移动 + Enter 确认)
+  - 选「立即更新」→ 自动执行 `pip install --upgrade fr-cli`,完成后自动重启
+  - 选「稍后再说」/ 按 Esc → 什么都不做
+- 非交互环境(bot / 批处理 / CI)不提示、也不联网
+- 默认 24 小时最多查一次;配置 `update_check: false` 永久关闭,
+  `update_check_interval_hours: 0` 改成每次启动都查
 
 ### 2.2 一行命令模式
 
 ```bash
 # 一次对话后退出
-fr-cli "请总结 README.md"
+frcli "请总结 README.md"
 
 # 从文件读提示词
-fr-cli -f prompt.txt
+frcli -f prompt.txt
 
 # 从 stdin 读
-cat article.txt | fr-cli -s
+cat article.txt | frcli -s
 
 # 静默模式(跳过 banner)
-fr-cli -q -c "/model current"
+frcli -q -c "/model current"
 ```
 
 ### 2.3 常用快捷键
@@ -165,9 +176,9 @@ fr-cli -q -c "/model current"
 
 ## 3. 模型与提供商配置
 
-### 3.1 支持的提供商(25+ 道统)
+### 3.1 支持的提供商(25+)
 
-| 道统 | 代表模型 | 备注 |
+| 提供商 | 代表模型 | 备注 |
 |------|---------|------|
 | `zhipu` | glm-4-flash / glm-4-plus / cogview-3 | 默认(智谱) |
 | `zhipu-coding` | glm-4-coding | 智谱编程特化 |
@@ -331,7 +342,7 @@ Zhipu、DeepSeek、Kimi 等主流模型已内置价格表;自定义模型可手�
 
 ---
 
-## 5. 文件操作(洞府)
+## 5. 文件操作
 
 fr-cli 内置 VFS(Virtual File System)沙盒,**所有文件操作都限制在 `/dir` 添加的工作目录内**,禁止 `../` 逃逸。
 
@@ -379,7 +390,7 @@ AI 自动调:
 
 ---
 
-## 6. 会话管理(轮回)
+## 6. 会话管理
 
 每个会话有唯一 UUID,自动按日期存档到 `~/.fr_cli/sessions/auto/YYYY-MM-DD_NN.json`。
 
@@ -490,11 +501,11 @@ OCR 支持两种引擎,**Vision**(在线 API)和 **PaddleOCR**(本地)。
 
 ### 7.4 数据分析
 
-fr-cli 通过 `weapon/dataframe.py` 提供统一的数据卷轴接口,支持 Excel/CSV 读取后让 AI 进行统计分析、生成图表。
+fr-cli 通过 `weapon/dataframe.py` 提供统一的数据表接口,支持 Excel/CSV 读取后让 AI 进行统计分析、生成图表。
 
 ---
 
-## 8. Shell 与系统命令(破壁)
+## 8. Shell 与系统命令
 
 ### 8.1 直接 Shell
 
@@ -527,7 +538,7 @@ AI 基于命令输出生成分析。命令输出截断(3000 字符)后作为 use
 (shell) $ exit              # 退出 Shell 模式回到 Agent
 ```
 
-### 8.4 本机应用启动(驭器)
+### 8.4 本机应用启动
 
 ```bash
 >>> /open https://example.com         # 用默认浏览器打开
@@ -645,9 +656,9 @@ AI 自动分析 schema → 生成 SQL → 二次确认 → 执行 → 返回结�
 
 ---
 
-## 10. 自定义 Agent 分身
+## 10. 自定义 Agent 实例
 
-每个 Agent 分身有独立的设定、记忆、技能,存储在 `~/.fr_cli/agents/<name>/`。
+每个 Agent 实例有独立的设定、记忆、技能,存储在 `~/.fr_cli/agents/<name>/`。
 
 ### 10.1 创建 Agent(4 种方式)
 
@@ -732,7 +743,7 @@ Agent 的 `config.json`:
 }
 ```
 
-Agent 代码中通过 `context["provider"]` 和 `context["model"]` 感知当前绑定的道统。
+Agent 代码中通过 `context["provider"]` 和 `context["model"]` 感知当前绑定的提供商。
 
 ### 10.5 工作流(`workflow.md`)
 
@@ -920,7 +931,7 @@ plugin:myplugin            # 自定义插件
 | 成员 | 说明 |
 |------|------|
 | `main` | **通用成员** —— 用全局大模型直接完成子任务。**零配置可用**(没有自建 Agent 也能开团队)。**纯文本**调用,不读写文件、不执行命令 |
-| 自建分身 | `/agent_create` 创建的 Agent,按其 `agent.py` 的逻辑执行 |
+| 自建 Agent | `/agent_create` 创建的 Agent,按其 `agent.py` 的逻辑执行 |
 | 内置 Agent | `local` / `remote` / `spider` / `db` / `RAG` / `stock` |
 
 **优先级**:团队模式 > 计划模式 > MasterAgent 主控 —— 团队是显式开关,不会被静默接管。
@@ -942,7 +953,7 @@ AI 也可以直接触发:
 
 ---
 
-## 13. 邮件(邮差 + M365)
+## 13. 邮件与 M365
 
 ### 13.1 普通邮件(IMAP/SMTP)
 
@@ -993,7 +1004,7 @@ Token 缓存:`~/.fr_cli/m365.json`(文件权限 0o600)。
 
 ---
 
-## 14. 阿里云盘(腾云)
+## 14. 阿里云盘
 
 ```bash
 >>> /disk_setup             # 扫码登录(首次)
@@ -1058,7 +1069,7 @@ pip install chromadb sentence-transformers
 
 ---
 
-## 16. MCP 外部神通
+## 16. MCP 外部工具
 
 MCP(Model Context Protocol)允许连接外部服务器,将其工具纳入 AI 调用范围。
 
@@ -1366,7 +1377,7 @@ def auto_compress_messages(state, messages):
 
 ---
 
-## 21. 定时任务(结界)与 Gatekeeper 守护
+## 21. 定时任务与 Gatekeeper 守护
 
 ### 21.1 内存级定时任务(`/cron`)
 
@@ -1602,7 +1613,7 @@ curl -N http://127.0.0.1:17890/api/events?token=$TOKEN
 - Hermes 任务统计(pending / running / completed / failed / paused)
 - 审核队列 pending 数量
 - Cron 定时任务数量
-- 已加载插件数量、Agent 分身数量
+- 已加载插件数量、Agent 实例数量
 - RAG 监控状态
 
 ### 24.2 `/usage` LLM 用量统计
@@ -1651,7 +1662,7 @@ fr_cli_requests_total{tool="write_file"} 42
 
 ---
 
-## 25. 插件(法宝)系统
+## 25. 插件系统
 
 fr-cli 支持自定义插件,放在 `~/.fr_cli/plugins/<name>.py`。
 
@@ -1681,16 +1692,16 @@ AI 也可调:
 - `runpy.run_path()` 隔离执行,15 秒超时
 - 子进程隔离,主进程不受影响
 
-### 25.4 插件 vs Agent 分身
+### 25.4 插件 vs Agent 实例
 
 | 形式 | 类型 | 保存位置 |
 |------|------|----------|
 | `def run(args='')` | 插件 | `~/.fr_cli/plugins/` |
-| `def run(context, **kwargs)` | Agent 分身 | `~/.fr_cli/agents/` |
+| `def run(context, **kwargs)` | Agent 实例 | `~/.fr_cli/agents/` |
 
 ---
 
-## 26. 本机应用启动(驭器)
+## 26. 本机应用启动
 
 ```bash
 >>> /open <路径/URL>              # 用系统默认程序打开
@@ -1786,7 +1797,7 @@ AI 也可调:
 │   └── auto/YYYY-MM-DD_NN.json       # 自动按日期存档
 ├── plugins/<name>.py                 # 用户插件
 ├── dynamic_tools/<name>.py           # /build 生成的工具
-├── agents/<name>/                    # Agent 分身
+├── agents/<name>/                    # Agent 实例
 ├── master/                           # MasterAgent 状态
 ├── hermes/                           # Hermes 后台引擎
 ├── rag/                              # RAG 知识库
@@ -1812,19 +1823,19 @@ AI 也可调:
 ### 28.1 命令行参数
 
 ```bash
-fr-cli [选项] [prompt]
-fr-cli -c "/command" [args]           # 执行单条 / 命令后退出
-fr-cli -p "问题"                       # 单次 AI 对话后退出
-fr-cli -s                              # 从 stdin 读提示词
-fr-cli -f <file>                       # 从文件读提示词
-fr-cli -q                              # 静默模式(跳过 banner)
+frcli [选项] [prompt]
+frcli -c "/command" [args]           # 执行单条 / 命令后退出
+frcli -p "问题"                       # 单次 AI 对话后退出
+frcli -s                              # 从 stdin 读提示词
+frcli -f <file>                       # 从文件读提示词
+frcli -q                              # 静默模式(跳过 banner)
 ```
 
-### 28.2 在脚本中调用 fr-cli
+### 28.2 在脚本中调用 frcli
 
 ```bash
 # 输出 JSON(待规划)
-fr-cli -q -c "/status json"
+frcli -q -c "/status json"
 ```
 
 ### 28.3 环境变量
@@ -2050,7 +2061,7 @@ FR_CLI_FLAKY_SSE=1 pytest tests/
 | `~/.fr_cli/usage.json` | 用量统计 |
 | `~/.fr_cli/sessions/` | 会话存档 |
 | `~/.fr_cli/plugins/` | 插件 |
-| `~/.fr_cli/agents/<n>/` | Agent 分身 |
+| `~/.fr_cli/agents/<n>/` | Agent 实例 |
 | `~/.fr_cli/dynamic_tools/` | /build 工具 |
 | `~/.fr_cli/master/` | MasterAgent 状态 |
 | `~/.fr_cli/hermes/` | Hermes 后台 |

@@ -25,6 +25,15 @@ from typing import Dict, List, Optional
 
 from fr_cli.ui import ui as _ui
 from fr_cli.ui.syntax import highlight_code
+from fr_cli.ui.tool_fold import (
+    FOLD_MIN_CHARS,
+    ToolMarker,
+    build_summary,
+    detect_json_tool_call,
+    find_tool_markers,
+    register_tool_fold,
+    summary_text,
+)
 
 # 本模块支持的动态颜色常量名(其余名字不走代理, 直接 AttributeError)
 _COLOR_NAMES = (
@@ -109,6 +118,7 @@ class StreamingMarkdownRenderer:
         code_lang_colors: bool = True,
         fold_threshold: int = FOLD_THRESHOLD_LINES,
         fold_tail: int = FOLD_TAIL_LINES,
+        fold_tool_min_chars: int = FOLD_MIN_CHARS,
     ):
         self.use_color = use_color
         self.code_lang_colors = code_lang_colors
@@ -130,6 +140,7 @@ class StreamingMarkdownRenderer:
         # ---- 折叠状态 ----
         self.fold_threshold = fold_threshold   # 超过这么多行才开始折叠
         self.fold_tail = fold_tail             # 折叠段末尾保留几行
+        self.fold_tool_min_chars = fold_tool_min_chars  # 工具调用参数超过这么多字符才折叠
         self._total_lines = 0                  # 已处理的总行数
         self._fold_started = False             # 是否已进入折叠态
         self._folded_lines: List[str] = []     # 被折叠的行（渲染后）
@@ -304,6 +315,75 @@ class StreamingMarkdownRenderer:
         return f"\n{notice}\n{tail_text}" if tail_text else f"\n{notice}"
 
     # ------------------------------------------------------------------
+    # 工具调用折叠（v2.8.14）
+    # ------------------------------------------------------------------
+
+    def _fold_tool_line(self, line: str) -> Optional[str]:
+        """把一行里的工具调用标记折叠成一行摘要。
+
+        为什么需要它：工具参数里的换行是 **JSON 转义**过的（``\\n``），
+        整个标记是**一行** —— 基于行数的折叠（60 行阈值）根本不触发，
+        一篇几 KB 的文档就这样铺满屏幕。
+
+        Args:
+            line: 已经 rstrip 过的整行
+
+        Returns:
+            str | None: 折叠后的渲染结果；None = 这行没有需要折叠的工具调用
+                        （走正常渲染路径，行为与折叠前完全一致）
+        """
+        if not line:
+            return None
+        # 代码围栏行 / 表格行不参与折叠（模型显式展示代码，或表格要对齐）
+        if line.startswith("```") or line.startswith("|"):
+            return None
+
+        markers = find_tool_markers(line)
+        if not markers:
+            # 整行是裸 JSON 工具调用？
+            marker = detect_json_tool_call(line)
+            if marker is None:
+                return None
+            if len(marker.raw) <= self.fold_tool_min_chars:
+                return None            # 短的照常显示
+            register_tool_fold(marker.raw, marker.name)
+            return self._render_tool_summary(marker)
+
+        long_markers = [m for m in markers if len(m.raw) > self.fold_tool_min_chars]
+        if not long_markers:
+            return None                # 全是短调用 —— 照常显示
+
+        # 标记独占整行（最常见）→ 整行换成摘要
+        if len(markers) == 1 and not line[:long_markers[0].start].strip() \
+                and not line[long_markers[0].end + 1:].strip():
+            m = long_markers[0]
+            register_tool_fold(m.raw, m.name)
+            return self._render_tool_summary(m)
+
+        # 一行里混着正文与标记 → 逐个替换；摘要保持纯文本，
+        # 交给普通段落渲染统一上色（避免 ANSI 嵌套把外层颜色打断）
+        pieces: List[str] = []
+        last = 0
+        for m in long_markers:
+            prefix = line[last:m.start]
+            suffix = line[m.end + 1:]
+            # 摘要与正文之间补一个空格 —— 否则会粘成"现在调用🔧 write_file"
+            lead = "" if (not prefix or prefix[-1].isspace()) else " "
+            trail = "" if (not suffix or suffix[0].isspace()) else " "
+            pieces.append(prefix)
+            pieces.append(lead + summary_text(m) + trail)
+            register_tool_fold(m.raw, m.name)
+            last = m.end + 1
+        pieces.append(line[last:])
+        return self._process_plain_line("".join(pieces))
+
+    def _render_tool_summary(self, marker: ToolMarker) -> str:
+        """渲染工具调用摘要行：工具名青色加粗，其余暗色"""
+        head, tail = build_summary(marker)
+        return (_color(head, _ui.CYAN + _ui.BOLD, self.use_color)
+                + " · " + _color(tail, _ui.DIM, self.use_color))
+
+    # ------------------------------------------------------------------
     # 单行处理
     # ------------------------------------------------------------------
 
@@ -313,6 +393,11 @@ class StreamingMarkdownRenderer:
             return self._process_code_line(line)
 
         stripped = line.rstrip()
+
+        # v2.8.14：工具调用参数过长时折叠成摘要行（短调用照常显示）
+        folded = self._fold_tool_line(stripped)
+        if folded is not None:
+            return folded
 
         # 表格行：先缓冲，等表格结束再统一对齐输出
         if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1:

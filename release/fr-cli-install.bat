@@ -68,21 +68,28 @@ if errorlevel 1 (
 
 :: 创建启动器
 echo [*] 步骤 3/3：创建启动器...
-set "LAUNCHER=%SCRIPT_DIR%fr-cli.bat"
+set "LAUNCHER=%SCRIPT_DIR%frcli.bat"
 (
     echo @echo off
     echo call "%~dp0.venv\Scripts\activate.bat" ^>nul
-    echo fr-cli %%*
+    echo frcli %%*
 ) > "%LAUNCHER%"
+
+:: 兼容别名：2.8.13 及更早的用户脚本里写的是 fr-cli，指向同一个入口
+(
+    echo @echo off
+    echo call "%~dp0.venv\Scripts\activate.bat" ^>nul
+    echo frcli %%*
+) > "%SCRIPT_DIR%fr-cli.bat"
 
 :: 验证
 echo.
 echo [*] 验证安装...
-if exist "%VENV_DIR%\Scripts\fr-cli.exe" (
-    echo [OK] fr-cli 安装验证通过！
+if exist "%VENV_DIR%\Scripts\frcli.exe" (
+    echo [OK] frcli 安装验证通过！
 ) else (
     if exist "%LAUNCHER%" (
-        echo [OK] fr-cli 安装验证通过！
+        echo [OK] frcli 安装验证通过！
     ) else (
         echo [错误] 安装验证失败。
         pause
@@ -103,6 +110,6 @@ echo  添加到全局 PATH (推荐):
 echo     1. 打开 "系统属性 ^> 高级 ^> 环境变量"
 echo     2. 编辑 Path 变量，添加:
 echo        %SCRIPT_DIR%
-echo     3. 新建命令提示符窗口，输入 fr-cli 即可使用
+echo     3. 新建命令提示符窗口，输入 frcli 即可使用
 echo.
 pause

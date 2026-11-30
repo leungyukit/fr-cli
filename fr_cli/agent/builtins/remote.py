@@ -204,7 +204,17 @@ def _setup_wizard(lang="zh"):
     if not user:
         print(f"{YELLOW}用户名不能为空。{RESET}")
         return
-    auth = input(f"{DIM}认证方式 (password/key) [password]: {RESET}").strip() or "password"
+    # v2.8.15:认证方式是**固定枚举** → 统一方向键选择（此前是敲 password/key）
+    from fr_cli.security.interactive import ask_choice
+    from fr_cli.ui.ui import print_styled
+    auth = ask_choice(
+        "认证方式",
+        [("password", "password（密码）"), ("key", "key（私钥文件）")],
+        default_index=0,
+    )
+    if auth is None:
+        print_styled(f"{YELLOW}已取消。{RESET}")
+        return
     if auth == "key":
         auth_value = input(f"{DIM}私钥文件路径 (如: ~/.ssh/id_rsa): {RESET}").strip()
     else:

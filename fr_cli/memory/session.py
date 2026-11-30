@@ -159,8 +159,9 @@ def _session_message_count(fpath, data=None) -> int:
             except Exception:
                 pass
             from fr_cli.memory.incremental import read_session_full_data
-            return len(read_session_full_data(str(fpath)).get("messages", []))
-        return len(data.get("messages", []))
+            return len(read_session_full_data(str(fpath)).get("messages") or [])
+        msgs = data.get("messages")
+        return len(msgs if isinstance(msgs, list) else [])
     except Exception:
         return 0
 
@@ -179,8 +180,12 @@ def load_session(index, current_system_prompt=None):
         # v2.8.7（长线-4）：v2 格式要合并 snapshot + delta
         from fr_cli.memory.incremental import read_session_full_data
         data = read_session_full_data(target["path"])
-        msgs = data.get("messages", [])
-        if current_system_prompt and msgs and msgs[0]["role"] == "system":
+        # v2.8.15:msgs 可能是 null / 非 list（损坏文件）—— 归一成 list，
+        # 否则下面的 .insert() 会抛 'NoneType' object has no attribute 'insert'。
+        msgs = data.get("messages")
+        if not isinstance(msgs, list):
+            msgs = []
+        if current_system_prompt and msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system":
             msgs[0]["content"] = current_system_prompt
         elif current_system_prompt:
             msgs.insert(0, {"role": "system", "content": current_system_prompt})

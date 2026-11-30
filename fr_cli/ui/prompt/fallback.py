@@ -68,19 +68,60 @@ class FallbackPrompt:
         print("提示: 直接输入 /xxx 回车执行  |  输入 /exit 退出")
 
     def confirm(self, prompt_text: str, default: bool = True) -> bool:
-        # 非交互环境默认拒绝
+        """是/否确认 —— **统一方向键**（v2.8.15）
+
+        与 TUI 版 :meth:`FanRenPrompt.confirm` **同名同参**。走统一入口
+        ``ask_choice``：↑↓ 移动 + Enter 确认 + Esc 取消。
+
+        ⚠️ 非交互环境**不读 stdin** —— 既没有方向键可按，也不该阻塞终端
+        （批处理 / HTTP 服务 / bot 场景）。拿不到选择就按**拒绝**处理
+        （fail-closed）。
+        """
         if os.environ.get("FR_CLI_NON_INTERACTIVE"):
             return False
-        try:
-            suffix = " [Y/n]: " if default else " [y/N]: "
-            ans = input(prompt_text + suffix).strip().lower()
-            if not ans:
-                return default
-            return ans in ("y", "yes")
-        except (EOFError, KeyboardInterrupt):
-            return False
+
+        from fr_cli.security.interactive import ask_choice
+
+        lang = getattr(self.state, "lang", "zh")
+        yes_label = "是" if lang == "zh" else "Yes"
+        no_label = "否" if lang == "zh" else "No"
+        value = ask_choice(
+            prompt_text,
+            [("y", yes_label), ("n", no_label)],
+            lang=lang,
+            default_index=0 if default else 1,
+        )
+        # 取消（None）→ False，fail-closed
+        return str(value or "").strip().lower() in ("y", "yes")
+
+    def select_choice(self, title: str, choices, desc: str = "",
+                      default_index: int = 0) -> Optional[str]:
+        """通用选项选择（v2.8.15）—— fallback 环境一律**取消**。
+
+        与 TUI 版 :meth:`FanRenPrompt.select_choice` **同名同参**，调用方
+        不用关心当前是 TUI 还是 fallback：交互统一在入口处完成分流。
+
+        ⚠️ 这里**不读 stdin**：项目已统一为"只留方向键"，非交互环境既没有
+        方向键可按，也不该阻塞终端（批处理 / HTTP 服务 / bot 场景）。
+        返回 None 表示"取消"，调用方按拒绝处理（fail-closed）。
+
+        为什么**没有**"有 TTY 就另开一个会话"的分支？
+        fallback 的触发条件是「非 TTY」**或**「prompt_toolkit 不可用」
+        （见 ``create_prompt``）—— 后者意味着压根开不了方向键会话。
+        真要在 TTY 上交互，走的是 ``security.interactive.ask_choice``
+        的第 3 档（独立开会话），那需要 prompt_toolkit 可用。
+        """
+        if not choices:
+            return None
+        if os.environ.get("FR_CLI_NON_INTERACTIVE"):
+            return None
+        return None
 
     def set_busy(self, busy: bool):
+        pass
+
+    def refresh(self):
+        """请求重绘 —— fallback 没有实时面板，空实现（与 TUI 同名同参）。"""
         pass
 
     def update_status(self, **kwargs):

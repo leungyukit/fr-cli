@@ -1,8 +1,7 @@
-# 法宝图谱 (WEAPON.MD)
+# 工具清单 (WEAPON.MD)
 
-> 本文档描述凡人打字机所有可用工具（武器/法宝）。
-> 程序运行时会从此文件读取工具信息，动态注入大模型上下文。
-> 修改本文件后重启程序即可生效，无需改动源码。
+> 本文档描述凡人打字机所有可用工具。
+> 程序运行时的工具信息来自统一注册表，本文件仅供人阅读，不参与程序逻辑。
 > **调用格式**：所有内置工具使用 `【调用：tool_name({"参数": "值"})】` 格式，参数为标准 JSON。
 
 ---
@@ -45,7 +44,7 @@
 
 ## scheduled_tasks
 - **名称**: 定时任务工具
-- **功能**: 添加、列出和删除定时任务。支持 shell 命令和 Agent 分身两种任务类型。
+- **功能**: 添加、列出和删除定时任务。支持 shell 命令和 Agent 实例两种任务类型。
 - **程序路径**: fr_cli/weapon/cron.py
 - **调用方式**: 
   - shell 类型: `cron_add`, `cron_list`, `cron_del`（由 Gatekeeper 持久化执行）
@@ -78,7 +77,7 @@
 - **功能**: 查看和执行自定义插件（skills）
 - **程序路径**: fr_cli/addon/plugin.py
 - **调用方式**: 【命令：/skills】, 【命令：/<plugin_name>】
-- **触发关键词**: 插件, plugin, 技能, skill, 法宝, 自定义工具
+- **触发关键词**: 插件, plugin, 技能, skill, 自定义工具
 
 ## system_commands
 - **名称**: 系统命令工具
@@ -95,7 +94,7 @@
 - **触发关键词**: 打开, open, 启动, launch, 浏览, 播放, 查看, 打开微信, 打开浏览器, 打开 Word
 
 ## agent_system
-- **名称**: Agent 分身系统
+- **名称**: Agent 实例系统
 - **功能**: 创建独立 Agent（角色设定/记忆/技能/工作流），支持 HTTP API 调用
 - **程序路径**: fr_cli/agent/
 - **调用方式**:
@@ -103,7 +102,7 @@
   - `/agent_forge <name>` — 从最近 AI 回复中提取代码铸造 Agent
   - `/agent_list`, `/agent_show`, `/agent_edit`, `/agent_run`, `/agent_delete` — 管理 Agent
   - `/agent_server start [port]`, `/agent_server stop`, `/agent_server status` — HTTP 服务
-- **触发关键词**: agent, 分身, 工作流, workflow, API, HTTP 服务
+- **触发关键词**: agent, Agent 实例, 工作流, workflow, API, HTTP 服务
 - **创建方式**: 1) AI 自动生成 2) `/agent_forge` 从代码铸造 3) 自动检测提示 4) 手动创建 `~/.fr_cli_agents/<name>/agent.py`
 
 ## builtin_local
@@ -146,22 +145,22 @@
 - **触发关键词**: 知识库, RAG, 检索, 向量搜索, 文档问答, 本地文档
 
 ## data_scroll
-- **名称**: 数据卷轴
+- **名称**: 数据表
 - **功能**: 读取 Excel/CSV，输出列名、类型、统计信息和数据预览
 - **程序路径**: fr_cli/weapon/dataframe.py
 - **调用方式**: `/read_excel <文件>`, `/read_csv <文件>`
 - **触发关键词**: Excel, CSV, 表格, 数据分析, 数据预览, 统计
 
 ## gatekeeper
-- **名称**: 结界守护进程
-- **功能**: 独立于主程序运行的守护进程，持久化 Agent HTTP 服务、全局定时任务（shell）和 Agent 分身定时任务。每30秒热重载配置，自动同步主进程新增/删除的任务。
+- **名称**: 守护进程
+- **功能**: 独立于主程序运行的守护进程，持久化 Agent HTTP 服务、全局定时任务（shell）和 Agent 实例定时任务。每30秒热重载配置，自动同步主进程新增/删除的任务。
 - **程序路径**: fr_cli/gatekeeper/daemon.py, fr_cli/gatekeeper/manager.py
 - **调用方式**: `/gatekeeper start|stop|status`, `/agent_cron_add <agent> <秒> [输入]`, `/agent_cron_list`, `/agent_cron_del <ID>`
 - **触发关键词**: 守护进程, 后台, daemon, gatekeeper, 持久化, Agent 定时任务
 
 
 ## thinking_mode
-- **名称**: 思维推演模式
+- **名称**: 思维模式
 - **功能**: 在最终回答前，让大模型按照人类思维范式进行问题拆解和自我反馈验证。支持 CoT（思维链）、ToT（思维树）、ReAct（推理+行动）三种模式。
 - **程序路径**: fr_cli/core/thinking.py
 - **调用方式**: `/mode direct|cot|tot|react`
@@ -175,34 +174,34 @@
 
 
 ## mcp_tools
-- **名称**: MCP 外部神通
+- **名称**: MCP 外部工具
 - **功能**: 连接外部 MCP (Model Context Protocol) 服务器，将其工具纳入统一注册表。支持 stdio 传输方式，可动态发现服务器提供的工具并调用。
 - **程序路径**: fr_cli/weapon/mcp.py
 - **调用方式**: 
   - AI 调用: `mcp_call({"server": "服务器名", "tool": "工具名", "arguments": {...}})`
   - REPL 管理: `/mcp_list`, `/mcp_add`, `/mcp_del`, `/mcp_enable`, `/mcp_disable`, `/mcp_refresh`
-- **触发关键词**: mcp, 外部工具, 外部神通, 调用工具, use tool, invoke tool
+- **触发关键词**: mcp, 外部工具, 调用工具, use tool, invoke tool
 - **配置持久化**: `~/.fr_cli/config.json` 的 `mcp.servers` 字段
 - **示例**:
   ```
   /mcp_add fs npx -y @modelcontextprotocol/server-filesystem /tmp
   /mcp_refresh
   >>> 用 MCP 工具读取 /tmp/hello.txt
-  🧙 仙人 【调用：mcp_call({"server": "fs", "tool": "read_file", "arguments": {"path": "/tmp/hello.txt"}})】
+  🧙 AI 【调用：mcp_call({"server": "fs", "tool": "read_file", "arguments": {"path": "/tmp/hello.txt"}})】
   ```
 
 ---
 
 ## provider_management
 - **名称**: 模型提供商管理
-- **功能**: 管理多个 AI 模型提供商（道统），支持配置、切换、查看
+- **功能**: 管理多个 AI 模型提供商，支持配置、切换、查看
 - **程序路径**: fr_cli/core/llm.py, fr_cli/repl/commands.py
 - **调用方式**:
-  - `/providers` - 查看所有道统配置
-  - `/providers add <provider> <key> [model]` - 添加/更新道统
-  - `/providers use <provider>` - 切换到指定道统
-  - `/model <provider>:<model>` - 切换道统和模型
-- **触发关键词**: 道统, provider, 提供商, 配置模型
+  - `/providers` - 查看所有提供商配置
+  - `/providers add <provider> <key> [model]` - 添加/更新提供商
+  - `/providers use <provider>` - 切换到指定提供商
+  - `/model <provider>:<model>` - 切换提供商和模型
+- **触发关键词**: provider, 提供商, 配置模型
 
 支持的模型提供商（25+）:
   - 智谱: zhipu (glm-4-flash)

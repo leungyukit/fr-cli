@@ -11,11 +11,40 @@ import sys
 import time
 import re
 from fr_cli.ui.ui import RESET, DIM, CYAN, RED, GREEN, MAGENTA, CODE_BG, CODE_FG, _NO_COLOR
+from fr_cli.ui.ui import print_styled
 from fr_cli.lang.i18n import T
 
 
 _FLUSH_INTERVAL_MS = 50  # 每 50ms 刷新一次（实测流畅且不卡）
 _MAX_BUFFER_CHARS = 4096  # 累积超过这个数强制 flush
+
+#: 半截答案的标注（v2.8.14）
+#:
+#: 输出被 max_tokens 截断且**已经吐出了部分答案**时追加到返回文本末尾 ——
+#: 内容已经打在屏幕上了，没法收回，只能如实告诉用户"这是半截"。
+#: 终端上另有一行黄色告警；这里进的是**返回文本**（headless / bot 场景
+#: 看不到终端告警，只能靠这条标注）。
+_TRUNCATION_NOTE = "\n\n[注：以上回答被 token 预算截断，内容可能不完整]"
+
+
+def _accumulate_usage(dst: dict, src) -> dict:
+    """把一次调用的 usage **累加**进 dst（就地修改并返回 dst）。
+
+    用于预算重试：被重试掉的那些轮次同样消耗了 token，
+    只报最后一轮会低估实际开销。
+
+    Args:
+        dst: 累加目标（dict）
+        src: 本轮 usage（可为 None）
+    """
+    if not src:
+        return dst
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        try:
+            dst[key] = int(dst.get(key, 0) or 0) + int(src.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            pass
+    return dst
 
 
 def _is_prompt_toolkit_stdout() -> bool:
@@ -212,6 +241,10 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
         usage = {}
         buf = ""  # 输出缓冲
         last_flush = time.time()
+        # v2.8.14：推理模型把 max_tokens 预算吃光时的处理
+        budget_state = {"exhausted": False,   # 上一轮是否因预算耗尽而没有答案
+                        "truncated": False}    # 上一轮是否因预算耗尽而只吐了半截答案
+        suppress_reasoning = False            # 预算重试时不再重复显示思考
 
         def _do_flush():
             """实际写入 + flush"""
@@ -324,7 +357,7 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                 else:
                     buf += f"{text_color}{part}"
 
-        def _run_once(c=None, m=None):
+        def _run_once(c=None, m=None, mt=None):
             """跑一次流式调用，返回 (文本, usage)。
 
             异常直接向上抛 —— 由外层的重试/降级逻辑处理。
@@ -333,12 +366,24 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
             v2.8.7(P0-3)：若 provider 不接受 tools 参数，去掉 tools 再试一次，
             自动退回文本标记路径。注意 provider 客户端多是**生成器函数** ——
             拒绝异常发生在**迭代期**而非调用期，所以兜底必须包住整个迭代。
+
+            v2.8.14：推理模型的思考与答案**共享** max_tokens 预算。预算不够时
+            思考把额度用光，答案通道一个字都吐不出来（finish_reason=length）。
+            此时 ``reasoning_text`` 里是**思考**，绝不能当答案输出 —— 置
+            ``budget_exhausted`` 标志，交由外层加大预算重试。
             """
             nonlocal interrupted, last_flush, partial
+            nonlocal suppress_reasoning
             text = ""
             reasoning_text = ""   # 思考过程（与答案分离，不进历史/记忆）
             usg = {}
+            fr = None             # 结束原因（协议层信号）
             attempt_tools = tools
+            # 本次尝试的结论 —— ``truncated`` 每次调用**覆盖**上一轮：
+            # 预算重试后可能就正常了，不能让上一轮的"截断"结论粘着不放。
+            # ``exhausted`` 则是**粘性**的：一旦确认"预算被吃光且没有答案"，
+            # 这个诊断要留到最后（否则用户看到的是笼统的"无法获取 AI 回复"）。
+            budget_state["truncated"] = False
             while True:
                 try:
                     extra = ({"tools": attempt_tools, "tool_choice": tool_choice or "auto"}
@@ -346,7 +391,7 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                     response = (c or client).stream_chat(
                         model=(m or model),
                         messages=messages,
-                        max_tokens=max_tokens if max_tokens else 4096,
+                        max_tokens=mt if mt else (max_tokens if max_tokens else 4096),
                         timeout=timeout,
                         **extra,
                     )
@@ -365,8 +410,9 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                                 reasoning_text += ctext
                             else:
                                 text += ctext
-                            if not silent:
+                            if not silent and not (is_reasoning and suppress_reasoning):
                                 # 思考照样可见，但用**暗色**与答案区分开
+                                # （预算重试时抑制重复显示思考，见 suppress_reasoning）
                                 _emit(ctext, "reasoning" if is_reasoning else "answer")
                                 now = time.time()
                                 # 缓冲超过时间或超过大小都 flush
@@ -377,15 +423,39 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                         if chunk.get("usage"):
                             usg = chunk["usage"]
 
+                        if chunk.get("finish_reason"):
+                            fr = chunk["finish_reason"]
+
                         # 原生 function calling 的分片
                         if tool_accumulator is not None and chunk.get("tool_calls"):
                             tool_accumulator.add_delta(chunk["tool_calls"])
 
+                    if fr == "length":
+                        # 输出被 max_tokens 截断 —— 答案可能只写了一半。
+                        # 分两种情况处理：
+                        #  * 答案通道一个字都没吐（推理把预算吃光）
+                        #    → 可加大预算重试（exhausted）
+                        #  * 已经吐了答案但被截断 → 内容**已经打在屏幕上**，
+                        #    重试会把同一段内容再来一遍，因此只能如实标注
+                        budget_state["truncated"] = True
+                        if not text:
+                            # 答案通道一个字都没吐 —— 预算耗尽，可翻倍预算重试。
+                            #
+                            # ⚠️ 判定只认 ``fr == "length"``，**不要求 reasoning 非空**：
+                            # 有些 provider 既不给 content 也不给 reasoning_content，
+                            # 此前 exhausted 不置位 → 不触发重试 → 用户既拿不到
+                            # 答案，也看不到"调大 max_tokens"的建议。
+                            # 与 completion.py::_with_budget_retry 的 saw_length 对齐。
+                            budget_state["exhausted"] = True
+                            return "", usg
                     if not text and reasoning_text:
                         # 兜底：部分 provider（火山方舟 coding endpoint 等）
                         # 只把答案放在 reasoning_content 里 —— 此时把思考内容
                         # 当作答案返回，避免「答非所问」。
                         text = reasoning_text
+                    elif fr and fr != "length":
+                        # 正常结束但没有内容 —— 不是预算问题
+                        budget_state["exhausted"] = False
                     return text, usg
                 except Exception as e:
                     # provider 不接受 tools —— 去掉 tools 再试一次（只试一次）
@@ -399,14 +469,56 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
             """重试提示（仅瞬时错误才走到这里）"""
             if not silent:
                 from fr_cli.ui.ui import YELLOW
-                sys.stdout.write(
+                # print_styled：代理期裸打 ANSI 会泄漏成 ?[93m 乱码
+                print_styled(
                     f"\n{YELLOW}[!] 调用失败（第 {attempt_no}/{total} 次）："
-                    f"{describe_error(exc)} —— {delay:.1f}s 后重试{RESET}\n"
+                    f"{describe_error(exc)} —— {delay:.1f}s 后重试{RESET}"
                 )
-                sys.stdout.flush()
 
         last_exc = None
         partial = ""      # 异常时已产出的部分内容
+        # ``budget`` 提到 try 之前 —— 降级路径（except 分支）也要用它。
+        budget = max_tokens if max_tokens else 4096
+        # 截断标注只应用一次（try 成功路径与 except 降级路径互斥，但
+        # _dispatch_llm_event 之类可能在标注后再抛异常 → 仍需幂等保护）。
+        _note_applied = [False]
+
+        def _apply_truncation_note(text: str, budget_value: int) -> str:
+            """给答案加截断标注 + 终端告警；返回**标注后**的文本。
+
+            ⚠️ 降级路径（主模型抛异常 → 换备用 provider）**也必须**走这里：
+            备用 provider 同样可能被 ``finish_reason=length`` 截断，
+            标注块若只写在 ``try`` 里，降级分支会直接跳过它 ——
+            半截答案看起来就像完整答案（本次审查发现的高危项）。
+
+            告警走 :func:`print_styled` —— 裸 ``sys.stdout.write`` 打 ANSI
+            会在 prompt_toolkit 代理期泄漏成 ``?[93m`` 乱码
+            （Vt100_Output.write 把 ESC 换成字面 '?'）。
+            """
+            if _note_applied[0]:
+                return text
+            if not text and budget_state["exhausted"]:
+                if not silent:
+                    from fr_cli.ui.ui import YELLOW
+                    print_styled(
+                        f"\n{YELLOW}[!] 输出被 token 预算截断"
+                        f"（预算已自动提到 {budget_value} 仍不够，答案未生成）；"
+                        f"请调大 max_tokens 或换用更快/更省的模型{RESET}"
+                    )
+                _note_applied[0] = True
+                return text
+            if text and budget_state.get("truncated"):
+                # 标注同时进入返回文本 —— headless / bot 场景看不到终端告警
+                text = text + _TRUNCATION_NOTE
+                if not silent:
+                    from fr_cli.ui.ui import YELLOW
+                    print_styled(
+                        f"\n{YELLOW}[!] 输出被 token 预算截断，以上内容可能不完整；"
+                        f"请调大 max_tokens 或换用更快/更省的模型{RESET}"
+                    )
+                _note_applied[0] = True
+            return text
+
         try:
             # 验证 API 密钥（Mock 客户端允许空 key）
             from fr_cli.core.llm import MockLLMClient
@@ -436,10 +548,57 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                 full_text = partial
                 raise
 
+            # ---- 预算自适应（v2.8.14）----
+            # 推理模型把 max_tokens 预算吃光 → 答案通道为空 → 翻倍预算重试。
+            # 重试时不再显示思考（避免同一段思考显示两遍）。
+            #
+            # 升级序列：起始预算 → ×2 → ×2（共 MAX_BUDGET_RETRIES 次升级）。
+            # 起始 4096 时实际是 4096 → 8192 → 16384；起始预算更高时可到 32768。
+            #
+            # ``budget`` 已在 try 之前初始化（降级路径也要用）。
+            if not full_text and budget_state["exhausted"]:
+                from fr_cli.core.llm.completion import (
+                    MAX_BUDGET_MAX_TOKENS,
+                    MAX_BUDGET_RETRIES,
+                )
+                # 重试浪费掉的 token 也是**真花出去的** → 累加进 usage。
+                # 只报最后一轮的话，/usage 会系统性低估（推理模型下偏差最大：
+                # 首轮的思考把预算吃光，那一轮的 token 直接消失）。
+                spent_usage = dict(usage or {})
+                for _ in range(MAX_BUDGET_RETRIES):
+                    budget = min(budget * 2, MAX_BUDGET_MAX_TOKENS)
+                    suppress_reasoning = True
+                    try:
+                        full_text, usage = call_with_retry(
+                            lambda _n: _run_once(mt=budget),
+                            attempts=attempts,
+                            backoff=DEFAULT_BACKOFF,
+                            on_retry=_on_retry,
+                            should_retry=lambda e: (not partial) and is_transient(e),
+                        )
+                    except Exception:
+                        full_text = partial
+                        raise
+                    _accumulate_usage(spent_usage, usage)
+                    if full_text:
+                        break
+                usage = spent_usage
+
             # 循环结束 flush 剩余（含渲染器里未换行的残行）
+            # —— 必须**先 flush 再告警**，否则告警会跑到已输出的答案前面。
             if not silent:
                 _flush_renderer()
                 _do_flush()
+
+            # ---- 截断告警（v2.8.14）----
+            # 两种截断都要如实告诉用户，绝不让半截/空答案看起来像完整答案：
+            #  1. 答案通道一个字都没吐（推理把预算吃光）→ 重试后仍没有答案
+            #  2. 答案吐出来了但被截断 → **不重试**（内容已经打在屏幕上了，
+            #     重跑会把同一段再来一遍），只能标注
+            #
+            # 告警要带**可执行建议** —— 返回文本里的"[错误] …"只在历史里，
+            # 交互模式下用户看不到它。
+            full_text = _apply_truncation_note(full_text, budget)
 
             _dispatch_llm_event("LLM_RESPONDED", {
                 "provider": provider,
@@ -460,11 +619,11 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                 fb_client, fb_model = fb
                 if not silent:
                     from fr_cli.ui.ui import YELLOW
-                    sys.stdout.write(
+                    # print_styled：代理期裸打 ANSI 会泄漏成 ?[93m 乱码
+                    print_styled(
                         f"\n{YELLOW}[!] 主模型不可用（{describe_error(e)}），"
-                        f"降级到 {fb_model}{RESET}\n"
+                        f"降级到 {fb_model}{RESET}"
                     )
-                    sys.stdout.flush()
                 try:
                     fb_text, fb_usage = call_with_retry(
                         lambda _n: _run_once(fb_client, fb_model),
@@ -477,6 +636,9 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
                         usage = fb_usage
                     model = fb_model
                     last_exc = None
+                    # ⚠️ 备用 provider 自己也可能被截断 → 同样要标注。
+                    # （标注块只写在 try 里的话，降级路径会绕过它。）
+                    full_text = _apply_truncation_note(full_text, budget)
                     if not silent:
                         _flush_renderer()
                         _do_flush()
@@ -516,9 +678,16 @@ def stream_cnt(client, model, messages, lang, custom_prefix=None, max_tokens=Non
 
     if not full_text:
         # v2.8.7(P0-2):失败原因如实带回,不再笼统报"请检查 API 密钥配置"
+        if budget_state.get("exhausted"):
+            # v2.8.14:推理把 token 预算吃光 → 答案未生成（如实说明，不糊弄）
+            return ("[错误] 模型输出被 token 预算截断（推理占满预算，答案未生成）；"
+                    "请调大 max_tokens 或换用更快/更省的模型"), usage, response_time, False
         if last_exc is not None:
             from fr_cli.core.errors import friendly_print
             return f"[错误] {friendly_print(last_exc)}", usage, response_time, False
-        return "[错误] 无法获取 AI 回复，请检查 API 密钥配置", usage, response_time, False
+        # 没有异常、也没拿到内容 —— 是"模型返回空"，不是密钥问题
+        # （密钥早在调用前就校验过了，调用本身是成功的）。
+        # 说成"请检查 API 密钥配置"是误导 —— 与 v2.8.7"错误不再被吞"背道而驰。
+        return "[错误] 模型返回空内容", usage, response_time, False
 
     return full_text, usage, response_time, interrupted

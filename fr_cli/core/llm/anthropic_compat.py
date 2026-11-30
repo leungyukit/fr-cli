@@ -70,6 +70,10 @@ class AnthropicCompatibleClient(BaseLLMClient):
     def _parse_sse(self, response, timeout):
         """逐行解析 Anthropic SSE 流,yield 与 BaseLLMClient 一致的 chunk 格式"""
         usage = None
+        # 结束原因（Anthropic 叫 stop_reason）→ 统一映射成 finish_reason。
+        # 不映射的话截断检测对 Anthropic 兼容端点**完全失效** ——
+        # 没有 finish_reason 就分不出"正常结束"与"被 max_tokens 截断"。
+        finish_reason = None
         for raw_line in response.iter_lines():
             if not raw_line:
                 continue
@@ -98,9 +102,14 @@ class AnthropicCompatibleClient(BaseLLMClient):
                         "input_tokens": u.get("input_tokens"),
                         "output_tokens": u.get("output_tokens"),
                     }
+                # stop_reason → finish_reason（"max_tokens" 等价于 "length"）
+                d = evt.get("delta", {}) or {}
+                stop_reason = d.get("stop_reason")
+                if stop_reason:
+                    finish_reason = "length" if stop_reason == "max_tokens" else "stop"
             elif evt_type == "message_stop":
                 # 流结束,最后带上 usage
-                yield {"content": "", "usage": usage}
+                yield {"content": "", "usage": usage, "finish_reason": finish_reason}
                 return
             elif evt_type == "error":
                 err = evt.get("error", {}) or {}

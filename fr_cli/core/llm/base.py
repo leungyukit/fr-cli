@@ -61,6 +61,7 @@ class BaseLLMClient(ABC):
             usage = None
             tool_calls = None
             is_reasoning = False
+            finish_reason = None
             if chunk.choices and chunk.choices[0].delta:
                 delta = chunk.choices[0].delta
                 raw_content = getattr(delta, "content", None)
@@ -78,14 +79,25 @@ class BaseLLMClient(ABC):
                 raw_calls = getattr(delta, "tool_calls", None)
                 if raw_calls:
                     tool_calls = list(raw_calls)
+            if chunk.choices:
+                # 结束原因（协议层信号，推理模型尤其重要）
+                #
+                # ``length`` = 输出被 max_tokens 截断。对推理模型来说，这通常意味着
+                # **推理把预算吃光了、答案通道一个字都没吐**（实测 stepfun step-5：
+                # reasoning 7131 字符、content 0 字符、finish_reason=length）。
+                # 上层据此可以判断"reasoning_content 里是思考而不是答案"，
+                # 不再把思考当答案输出。
+                finish_reason = getattr(chunk.choices[0], "finish_reason", None)
             if hasattr(chunk, 'usage') and chunk.usage:
                 usage = (chunk.usage.model_dump()
                          if hasattr(chunk.usage, 'model_dump') else vars(chunk.usage))
-            # 注意：reasoning / tool_calls 只在真的存在时才加进 dict ——
+            # 注意：reasoning / tool_calls / finish_reason 只在真的存在时才加进 dict ——
             # 保持既有 chunk 形状完全不变（非推理/非 function calling 场景零影响）
             payload = {"content": content, "usage": usage}
             if is_reasoning:
                 payload["reasoning"] = True
             if tool_calls:
                 payload["tool_calls"] = tool_calls
+            if finish_reason:
+                payload["finish_reason"] = finish_reason
             yield payload

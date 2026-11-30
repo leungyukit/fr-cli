@@ -125,7 +125,7 @@ function renderStatus(d) {{
       <div class="stat"><div class="label">自治模式</div><div class="value">${{d.autonomous_mode || '-'}}</div></div>
       <div class="stat"><div class="label">Hermes 任务</div><div class="value">${{d.hermes_tasks}}</div></div>
       <div class="stat"><div class="label">Cron Jobs</div><div class="value">${{d.cron_jobs}}</div></div>
-      <div class="stat"><div class="label">Agent 分身</div><div class="value">${{d.agent_count}}</div></div>
+      <div class="stat"><div class="label">Agent 实例</div><div class="value">${{d.agent_count}}</div></div>
       <div class="stat"><div class="label">Worktree</div><div class="value">${{d.worktree_count}}</div></div>
       <div class="stat"><div class="label">Bookmark</div><div class="value">${{d.bookmark_count}}</div></div>
       <div class="stat"><div class="label">会话数</div><div class="value">${{d.session_count}}</div></div>

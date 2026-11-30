@@ -16,7 +16,25 @@ from fr_cli.weapon.fs_diff import (  # noqa: F401 (re-export,旧导入路径兼�
     _format_diff,
     _is_binary_content,
     _preview_content,
+    count_file_lines,
+    count_text_lines,
+    line_stats,
+    render_change_summary,
 )
+
+
+def _stats_suffix(added: int = 0, deleted: int = 0) -> str:
+    """变更统计后缀（绿 ``+N`` / 红 ``-N``），零的行不显示。
+
+    这个后缀会进 Result —— **模型**也能看到这次改动的影响面
+    （终端上的摘要行只给用户看，模型看不到）。
+    """
+    parts = []
+    if added:
+        parts.append(f" {GREEN}+{added}{RESET}")
+    if deleted:
+        parts.append(f" {RED}-{deleted}{RESET}")
+    return "".join(parts)
 
 
 class VFS:
@@ -121,31 +139,45 @@ class VFS:
             is_overwrite = mode == 'w' and target.exists()
             is_append = mode == 'a' and target.exists()
 
+            # 变更统计（新增 / 删除行数）—— 供摘要行与 Result 用
+            added = deleted = 0
+            action = "modify"
+
             if is_new:
+                action = "create"
+                added = count_text_lines(content)
+                output_lines.append(render_change_summary(str(target), added, 0, action, l))
                 preview = _preview_content(content, l)
                 if preview:
-                    output_lines.append(f"{CYAN}{T('diff_new_file', l, str(target))}{RESET}")
                     output_lines.append(preview)
             elif is_overwrite:
                 try:
                     old_bytes = target.read_bytes()
                     if _is_binary_content(old_bytes):
+                        # 二进制没有"行"的概念 —— 只报动作与文件，不报行数
+                        output_lines.append(render_change_summary(str(target), 0, 0, action, l))
                         output_lines.append(f"{YELLOW}{T('diff_no_binary', l, str(target))}{RESET}")
                     else:
                         old_text = old_bytes.decode("utf-8")
                         old_lines = old_text.splitlines(keepends=True)
                         new_lines = content.splitlines(keepends=True)
-                        diff_text = _format_diff(old_lines, new_lines, str(target), l)
-                        if diff_text:
-                            output_lines.append(f"{CYAN}{T('diff_overwrite', l, str(target))}{RESET}")
-                            output_lines.append(diff_text)
+                        added, deleted = line_stats(old_lines, new_lines)
+                        if added or deleted:
+                            output_lines.append(
+                                render_change_summary(str(target), added, deleted, action, l)
+                            )
+                            diff_text = _format_diff(old_lines, new_lines, str(target), l)
+                            if diff_text:
+                                output_lines.append(diff_text)
                 except Exception:
                     # 读取旧内容失败时跳过 diff 展示
                     pass
             elif is_append:
+                action = "append"
+                added = count_text_lines(content)
+                output_lines.append(render_change_summary(str(target), added, 0, action, l))
                 preview = _preview_content(content, l)
                 if preview:
-                    output_lines.append(f"{CYAN}{T('diff_append', l, str(target))}{RESET}")
                     output_lines.append(preview)
 
             # 写入文件
@@ -160,7 +192,7 @@ class VFS:
                 # 判定 use_color(), 代理期自动剥序列, 非代理期(cron/直跑)保留颜色。
                 print_styled("\n".join(output_lines))
 
-            return Result.ok(f"{GREEN}{T('ok_write', l, str(target))}{RESET}")
+            return Result.ok(f"{GREEN}{T('ok_write', l, str(target))}{RESET}{_stats_suffix(added, deleted)}")
         except PermissionError:
             return Result.fail(f"{RED}{T('err_write_perm', l)}{RESET}")
         except Exception as e:
@@ -189,8 +221,11 @@ class VFS:
         if not target.exists(): return Result.fail(f"{RED}{T('err_no_file', l)}{RESET}")
 
         try:
+            # 删之前先数行数 —— 用户要知道"删掉了多少内容"
+            deleted = count_file_lines(target) if target.is_file() else 0
             target.unlink()
-            return Result.ok(f"{GREEN}{T('ok_delete', l, str(target))}{RESET}")
+            print_styled(render_change_summary(str(target), 0, deleted, "delete", l))
+            return Result.ok(f"{GREEN}{T('ok_delete', l, str(target))}{RESET}{_stats_suffix(0, deleted)}")
         except PermissionError:
             return Result.fail(f"{RED}{T('err_write_perm', l)}{RESET}")
         except Exception as e:
@@ -209,6 +244,8 @@ class VFS:
         try:
             new_target.parent.mkdir(parents=True, exist_ok=True)
             old_target.rename(new_target)
+            # 重命名不改内容 —— 没有增删行数，只报"哪个文件"
+            print_styled(render_change_summary(str(new_target), 0, 0, "rename", l))
             return Result.ok(f"{GREEN}{T('ok_rename', l, str(old_target), str(new_target))}{RESET}")
         except PermissionError:
             return Result.fail(f"{RED}{T('err_write_perm', l)}{RESET}")
@@ -248,15 +285,18 @@ class VFS:
             # 生成 diff 预览
             old_lines = text.splitlines(keepends=True)
             new_lines = new_content.splitlines(keepends=True)
+            added, deleted = line_stats(old_lines, new_lines)
+            print_styled(render_change_summary(str(target), added, deleted, "replace", l))
             diff_text = _format_diff(old_lines, new_lines, str(target), l)
             if diff_text:
-                print_styled(f"{CYAN}{T('diff_replace', l, str(target), count)}{RESET}")
                 print_styled(diff_text)
 
             with open(target, 'w', encoding=encoding) as f:
                 f.write(new_content)
 
-            return Result.ok(f"{GREEN}{T('ok_replace', l, count, str(target))}{RESET}")
+            return Result.ok(
+                f"{GREEN}{T('ok_replace', l, count, str(target))}{RESET}{_stats_suffix(added, deleted)}"
+            )
         except PermissionError:
             return Result.fail(f"{RED}{T('err_write_perm', l)}{RESET}")
         except Exception as e:

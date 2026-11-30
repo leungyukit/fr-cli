@@ -1,5 +1,5 @@
 """
-选品历史数据源 —— MasterAgent 选品经验的"轮回卷轴"
+选品历史数据源 —— MasterAgent 选品经验的"会话文件"
 
 抽象出可插拔的选品历史数据源，让 MasterAgent 能从不同形态的选品记录中
 提炼爆款规律。第一版提供 Mock / JSON / CSV 三个 source，并预留 Session 挖掘接口。

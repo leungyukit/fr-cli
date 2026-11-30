@@ -252,6 +252,7 @@ def audit_artifact(artifact):
             continue
         findings.extend(scan_text(path, raw))
     findings.extend(audit_hygiene(artifact, names))
+    findings.extend(audit_stale_members(artifact, names))
     return findings, names
 
 
@@ -269,6 +270,53 @@ def audit_hygiene(artifact, names):
     else:
         if any(n.startswith("tests/") or "/tests/" in n.replace(os.sep, "/") for n in names):
             out.append(Finding("WARNING", artifact, 0, "wheel 中包含 tests/ 目录"))
+    return out
+
+
+# --------------------------------------------------------------- 陈旧产物残留
+# setuptools 的 build_py **不清理** build/lib —— 源码里删掉的文件会留在
+# 陈旧的 build/lib 里。``python -m build --wheel`` / ``pip wheel .`` /
+# ``pip install .`` 都会**直接在源码树里构建**，于是那些"源码已删、产物还在"
+# 的文件会被原样打进 wheel/sdist。
+#
+# 默认的 ``python -m build``（先打 sdist，再从解包后的 sdist 构建 wheel）
+# 碰巧是干净的 —— 但那只是构建顺序的巧合，不是保证。发布前必须显式查。
+_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+_PACKAGE_DIR = "fr_cli"
+
+
+def _member_to_source_path(name):
+    """把产物成员名映射回源码树相对路径；不属于包目录的返回 None。"""
+    p = name.replace(os.sep, "/")
+    # sdist 成员带一层 <name>-<version>/ 根目录
+    if "/" in p:
+        head, rest = p.split("/", 1)
+        if head and not head.startswith(_PACKAGE_DIR) and rest.startswith(_PACKAGE_DIR + "/"):
+            p = rest
+    if not p.startswith(_PACKAGE_DIR + "/"):
+        return None
+    if "/__pycache__/" in p or p.endswith(".pyc"):
+        return None
+    return p
+
+
+def audit_stale_members(artifact, names):
+    """产物里的包文件必须在源码树里**还存在** —— 否则是陈旧构建残留。
+
+    典型触发场景：某个模块/素材在源码里删了，但仓库根目录的 build/lib
+    （gitignored）里还留着旧副本，任何"直接在源码树里构建"的路径都会把它
+    打进产物 —— 于是"已删除"的东西随包发布出去。
+    """
+    out = []
+    for name in names:
+        rel = _member_to_source_path(name)
+        if rel is None:
+            continue
+        if not os.path.exists(os.path.join(_REPO_ROOT, rel)):
+            out.append(Finding(
+                "ERROR", artifact, 0,
+                "陈旧产物残留：%s 在源码树中已不存在（build/ 未清理？）" % rel
+            ))
     return out
 
 

@@ -1,5 +1,5 @@
 """
-Agent 管理器 —— 分身掌管者
+Agent 管理器 —— Agent 实例管理器
 负责 Agent 目录的创建、删除、列出，以及设定的读写
 """
 import shutil
@@ -31,7 +31,7 @@ def ensure_agents_dir():
 
 
 def agent_exists(name: str) -> bool:
-    """检查分身是否已存在"""
+    """检查 Agent 实例是否已存在"""
     return _agent_dir(name).exists()
 
 
@@ -43,7 +43,7 @@ def create_agent_dir(name: str) -> Path:
 
     # 强制初始化全套默认配置文件（若不存在则创建有意义的默认内容）
     if not (d / PERSONA_FILE).exists():
-        _write_md(d, PERSONA_FILE, f"#{name}\n\n由 AI 对话创建的 Agent 分身。\n")
+        _write_md(d, PERSONA_FILE, f"#{name}\n\n由 AI 对话创建的 Agent 实例。\n")
     if not (d / SKILLS_FILE).exists():
         _write_md(d, SKILLS_FILE, "## 技能\n\n- 执行自定义 Python 逻辑\n- 入口: run(context, **kwargs)\n")
     if not (d / MEMORY_FILE).exists():
@@ -57,7 +57,7 @@ def create_agent_dir(name: str) -> Path:
 
 
 def list_agents() -> list:
-    """列出所有已创建的分身"""
+    """列出所有已创建的 Agent 实例"""
     if not AGENTS_DIR.exists():
         return []
     agents = []
@@ -75,7 +75,7 @@ def list_agents() -> list:
 
 
 def delete_agent(name: str) -> bool:
-    """彻底删除一个分身及其所有记忆"""
+    """彻底删除一个 Agent 实例及其所有记忆"""
     d = _agent_dir(name)
     if not d.exists():
         return False

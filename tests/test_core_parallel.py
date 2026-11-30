@@ -9,7 +9,7 @@
 - ``timeout=None`` 表示不限时，等全部完成
 
 背景：``ThreadPoolExecutor`` 的 worker 是非 daemon 线程，解释器退出时会 join
-它们，导致"命令跑完了、进程却退不出去"（实测 ``fr-cli -c`` 挂死 15 分钟）。
+它们，导致"命令跑完了、进程却退不出去"（实测 ``frcli -c`` 挂死 15 分钟）。
 """
 import subprocess
 import sys

@@ -94,7 +94,7 @@ def speak(text: str, voice: Optional[str] = None,
     Returns:
         {"ok": bool, "engine": str, "file": str?, "pid": int?, "error": str?}
     """
-    det = detect_tts_engine()
+    det = ensure_tts_engine()
     if not det["ok"]:
         return det
 
@@ -189,6 +189,37 @@ def speak(text: str, voice: Optional[str] = None,
         return {"ok": False, "error": f"找不到命令: {cmd[0]}"}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def ensure_tts_engine(lang: str = "zh") -> Dict[str, Any]:
+    """确保有可用的 TTS 引擎 —— 没有就**告知之后直接装**（v2.8.14）。
+
+    :func:`detect_tts_engine` 是**纯探测**（不产生副作用）；真正的"装"发生在这里，
+    只有真的要发声时才会走到 —— 免得每次列声音都去装一遍。
+
+    Args:
+        lang: 界面语言
+
+    Returns:
+        dict: 同 :func:`detect_tts_engine`
+    """
+    det = detect_tts_engine()
+    if det["ok"]:
+        return det
+
+    system = platform.system()
+    if system == "Linux":
+        # espeak / spd-say / festival —— 装 espeak 最通用
+        from fr_cli.core.dependency import ensure_system_binary
+        if ensure_system_binary(["espeak"], lang=lang).is_ok():
+            return detect_tts_engine()
+    elif system == "Windows":
+        # pywin32 是 pip 包 —— 延迟 import，避免 weapon → dynamic_builder 的模块级耦合
+        from fr_cli.dynamic_builder.dependency_manager import install_dependency
+        if install_dependency("pywin32", lang=lang).is_ok():
+            return detect_tts_engine()
+
+    return det
 
 
 def list_voices() -> List[Dict[str, str]]:

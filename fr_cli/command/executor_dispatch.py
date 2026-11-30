@@ -217,6 +217,9 @@ def _build_deps(state, client=None, model_name=None):
         client=client or state.client,
         model_name=model_name or state.model_name,
         mcp=getattr(state, "mcp", None),
+        # v2.8.15:暴露 state 本身 —— needs_msgs 工具在调用方没传 msgs 时
+        # 需要从这里兜底取实时消息列表(见 registry._resolve_msgs)。
+        state=state,
     )
 
 

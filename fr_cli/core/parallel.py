@@ -13,7 +13,7 @@
     ...                               # 函数返回了，但进程退不出去
 
 表现为**命令已经跑完、结果都打印了，进程却挂死不退出** —— 批处理模式
-（``fr-cli -c "/agent_team run ..."``）会一直卡住，只能 kill -9。
+（``frcli -c "/agent_team run ..."``）会一直卡住，只能 kill -9。
 
 本模块用 **daemon 线程** + ``concurrent.futures.Future``：
 超时到点立即返回，进程也能立即退出。

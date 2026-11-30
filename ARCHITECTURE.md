@@ -50,10 +50,9 @@ fr_cli/
 │   └── sysmon.py              # 系统状态监控
 ├── ui/                        # 终端 UI
 │   ├── ui.py                  # 颜色/宽度/动画
-│   ├── prompt.py              # prompt_toolkit TUI
+│   ├── prompt/                # prompt_toolkit TUI 输入（拆包）
 │   ├── banner.py              # 启动 banner
-│   ├── splash.py              # 终端图片协议探测
-│   ├── hanli.py               # 韩立字符画（启动画面 / /hanli）
+│   ├── syntax.py              # 轻量代码语法高亮
 │   ├── markdown_stream.py     # 流式 Markdown 渲染器
 │   └── ...
 ├── command/                   # 命令调度层
@@ -82,11 +81,11 @@ fr_cli/
 │   ├── vision.py              # 多模态看图/画图
 │   ├── launcher.py            # 本机应用启动
 │   ├── dataframe.py           # Excel/CSV 读取
-│   ├── mcp.py                 # MCP 外部神通
+│   ├── mcp.py                 # MCP 外部工具
 │   ├── network.py / remote.py # 网络探测 / 远程 SSH
 │   ├── ocr.py / charts.py     # OCR / 图表
 │   └── loader.py              # 工具描述加载
-├── agent/                     # Agent 分身系统
+├── agent/                     # Agent 实例系统
 │   ├── manager.py             # CRUD
 │   ├── executor.py            # 执行
 │   ├── client.py              # 本地/远程/内置 Agent 调用
@@ -110,7 +109,7 @@ fr_cli/
 │   ├── router.py              # 输入路由（! 直执行 / 管道模式走 bang.py）
 │   ├── bang.py                # ! <cmd> 直执行 + ! <cmd> | <prompt> 管道
 │   ├── queue.py               # 对话队列
-│   ├── bootstrap.py           # 启动引导（韩立字符画 / -noart / startup_art）
+│   ├── bootstrap.py           # 启动引导（信息框 + 快速上手卡片；无角色形象）
 │   ├── actions.py             # e/r/u 快捷键
 │   ├── commands.py            # 兼容层重导出
 │   └── commands/*.py          # 各命令处理器（_help_data/_help_views 拆自 _common）

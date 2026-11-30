@@ -70,7 +70,7 @@ def _cmd_status(state, parts):
     rq = summary.get("review_queue", {})
     print(f"审核队列: {rq.get('pending', 0)} pending / {rq.get('total', 0)} total")
     print(f"定时任务: {summary.get('cron_jobs', 0)} 个")
-    print(f"插件: {summary.get('plugins', 0)} | Agent 分身: {summary.get('agents', 0)}")
+    print(f"插件: {summary.get('plugins', 0)} | Agent 实例: {summary.get('agents', 0)}")
 
     rag = summary.get("rag_watcher", {})
     if rag.get("kb_dir"):

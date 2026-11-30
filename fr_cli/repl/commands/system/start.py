@@ -79,11 +79,15 @@ def _step_master_agent(state) -> bool:
     if master and getattr(master, "is_enabled", lambda: False)():
         success("MasterAgent 已启用")
         return True
-    try:
-        yn = input(f"{CYAN}启用 MasterAgent? [y/N]: {RESET}").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        return False
-    if yn in ("y", "yes", "是"):
+    # v2.8.15:统一方向键选择（此前是敲 y/N）
+    from fr_cli.security.interactive import ask_choice
+    yn = ask_choice(
+        "启用 MasterAgent?",
+        [("y", "启用"), ("n", "跳过")],
+        state=state,
+        default_index=1,
+    )
+    if yn == "y":
         try:
             master.toggle(True)
             success("MasterAgent 已启用")

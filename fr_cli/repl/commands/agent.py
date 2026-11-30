@@ -56,9 +56,9 @@ def _cmd_agent_list(state, parts):
 
     agents = list_agents()
     if not agents:
-        print(f"{YELLOW}暂无 Agent 分身。使用 /agent_create <名称> <描述> 创建。{RESET}")
+        print(f"{YELLOW}暂无 Agent 实例。使用 /agent_create <名称> <描述> 创建。{RESET}")
     else:
-        print(f"{CYAN}已创建的 Agent 分身:{RESET}")
+        print(f"{CYAN}已创建的 Agent 实例:{RESET}")
         for a in agents:
             flags = []
             if a["has_persona"]: flags.append("人设")
@@ -74,7 +74,7 @@ def _cmd_agent_list(state, parts):
         by_kind = {}
         for entry in registry.list():
             if entry.kind == "local":
-                continue  # 本地分身上面已列过
+                continue  # 本地 Agent 实例上面已列过
             by_kind.setdefault(entry.kind, []).append(entry)
         if by_kind:
             kind_label = {
@@ -181,11 +181,11 @@ def _cmd_agent_edit(state, parts):
 
 
 def _cmd_agent_forge(state, parts):
-    """从最近一次 AI 回复中提取 Python 代码块，创建为 Agent 分身。"""
+    """从最近一次 AI 回复中提取 Python 代码块，创建为 Agent 实例。"""
     arg1 = parts[1] if len(parts) > 1 else ""
     if not arg1:
         print(f"{YELLOW}用法: /agent_forge <名称>{RESET}")
-        print(f"{DIM}  从最近一次 AI 回复中提取 Python 代码块，创建 Agent 分身。{RESET}")
+        print(f"{DIM}  从最近一次 AI 回复中提取 Python 代码块，创建 Agent 实例。{RESET}")
         return False
 
     safe_name = "".join(c for c in arg1 if c.isalnum() or c == '_')
@@ -208,8 +208,15 @@ def _cmd_agent_forge(state, parts):
         return False
 
     if agent_exists(safe_name):
-        confirm = input(f"{YELLOW}Agent [{safe_name}] 已存在，是否覆盖? [y/N]: {RESET}").strip().lower()
-        if confirm not in ("y", "yes"):
+        # v2.8.15:统一方向键选择（此前是敲 y/N）
+        from fr_cli.security.interactive import ask_choice
+        overwrite = ask_choice(
+            f"Agent [{safe_name}] 已存在，是否覆盖?",
+            [("y", "覆盖"), ("n", "取消")],
+            state=state,
+            default_index=1,
+        )
+        if overwrite != "y":
             print(f"{DIM}已取消。{RESET}")
             return False
 

@@ -5,7 +5,7 @@
 """
 from typing import Tuple
 
-from fr_cli.ui.ui import CYAN, GREEN, RESET, YELLOW, DIM
+from fr_cli.ui.ui import CYAN, GREEN, RESET, DIM
 from fr_cli.core.result import Result
 from fr_cli.dynamic_builder.planner import plan_build
 from fr_cli.dynamic_builder.dependency_manager import ensure_dependencies
@@ -84,11 +84,14 @@ def build_tool(requirement: str, state, lang: str = "zh", confirm: bool = True) 
 
     # 2. 用户确认
     if confirm:
-        try:
-            ans = input(f"\n{YELLOW}是否继续构建 [{tool_name}]? [Y/n]: {RESET}").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            return Result.fail("用户取消构建")
-        if ans and ans not in ("y", "yes"):
+        # 走「主线程代读」通道 —— 构建跑在 REPL 的后台 worker 线程里，
+        # 裸 input() 会与 prompt_toolkit 抢 stdin（用户敲的 Y 被输入框吞掉
+        # → 终端假死）。详见 security/interactive.py::ask_yes_no。
+        from fr_cli.security.interactive import ask_yes_no
+        desc = (f"是否继续构建 [{tool_name}]?" if lang == "zh"
+                else f"Continue building [{tool_name}]?")
+        # 选项文案要跟问题对得上 —— 通用"是/否"在这里就够了
+        if not ask_yes_no(desc, lang=lang, key="sec_exec"):
             return Result.fail("用户取消构建")
 
     # 3. 安装依赖

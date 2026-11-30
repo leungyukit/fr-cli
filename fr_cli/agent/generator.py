@@ -1,12 +1,12 @@
 """
-Agent 生成器 —— 分身创建炉
+Agent 生成器 —— Agent 实例创建器
 利用大模型能力，根据用户需求自动生成完整的 Agent（人设、技能、代码、工作流）
 """
 import sys
 from fr_cli.core.stream import stream_cnt
 
 
-GENERATION_PROMPT_ZH = '''你是 Agent 架构师。请根据以下需求，为一个新的 AI Agent 分身设计完整的设定和代码。
+GENERATION_PROMPT_ZH = '''你是 Agent 架构师。请根据以下需求，为一个新的 AI Agent 实例设计完整的设定和代码。
 
 Agent 名称: {name}
 需求描述: {description}
@@ -179,7 +179,7 @@ def generate_agent(client, model, name: str, description: str, lang: str = "zh")
     prompt = GENERATION_PROMPT_ZH.replace("{name}", name).replace("{description}", description)
     messages = [{"role": "user", "content": prompt}]
 
-    sys.stdout.write("正在创建分身... ")
+    sys.stdout.write("正在创建 Agent 实例... ")
     sys.stdout.flush()
     raw, _, _, _ = stream_cnt(client, model, messages, lang, custom_prefix="", max_tokens=4096)
 

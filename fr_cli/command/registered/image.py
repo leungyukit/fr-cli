@@ -14,12 +14,15 @@ from fr_cli.core.result import Result
     security="sec_read",
     aliases=["/see"],
     needs_msgs=True,
+    mutates_msgs=True,   # prep_see_msg 会往消息列表里追加图片消息
 )
 def _analyze_image(deps, msgs=None, **kwargs):
     from fr_cli.weapon.vision import prep_see_msg
     from fr_cli.core.stream import stream_cnt
     if not msgs:
         return Result.fail("No message history available")
+    # 就地追加图片消息 —— msgs 是 state.messages 本体（mutates_msgs=True），
+    # 追加的内容会真正进历史；用快照副本的话追加的消息会随副本一起丢掉。
     prep_see_msg(msgs, kwargs["path"], kwargs.get("text", ""), vfs=deps.vfs)
     txt, _, response_time, _ = stream_cnt(deps.client, deps.model_name, msgs, deps.lang)
     return Result.ok(f"图片分析结果:\n{txt}\n耗时: {response_time:.2f}秒")

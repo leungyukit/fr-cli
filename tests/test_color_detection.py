@@ -462,24 +462,33 @@ class TestSecurityPathNoLeak:
             monkeypatch.delenv(var, raising=False)
 
     def test_ask_strips_ansi_under_proxy(self, monkeypatch):
-        """代理期(REPL AI 对话): 三段提示全部剥成纯文本, 内容不丢"""
+        """代理期(REPL AI 对话): 提示全部剥成纯文本, 内容不丢"""
         import fr_cli.security.security as security_mod
         self._clean_env(monkeypatch)
         _set_tty(monkeypatch, True)
         ui.set_no_color(False)
         fake = _ProxyStdout()
         monkeypatch.setattr(sys, "stdout", fake)
-        monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+        # v2.8.15：统一走方向键选择后，security 层**不再读 stdin** ——
+        # 没有方向键可按的环境自动取消（fail-closed）。
+        monkeypatch.setattr(
+            "builtins.input",
+            lambda prompt="": pytest.fail("确认不该再读 stdin —— 会与输入框抢 fd"),
+        )
         allowed, _, _ = security_mod.ask("sec_read", "MANUAL.md", "zh", {}, {}, {})
         assert allowed is False
         text = "".join(fake.chunks)
         assert "\033[" not in text and "?[" not in text
-        assert "检测到高危神通" in text
-        assert "读取卷轴: MANUAL.md" in text
-        assert "[Y]仅此" in text and "[N]拒绝" in text
+        assert "检测到高危操作" in text
+        assert "读取文件: MANUAL.md" in text
 
     def test_ask_input_prompt_has_no_escape_under_proxy(self, monkeypatch):
-        """代理期 input() 提示符退化为纯空格, 不带转义序列"""
+        """代理期不再有 input() 提示符 —— 确认彻底不碰 stdin
+
+        v2.8.15 之前这里用裸 ``input()`` 提示用户敲 Y/A/F/N，提示符里带着
+        转义序列，代理期会漏出 ``?[91m`` 乱码。现在确认走方向键选择器，
+        **完全不读 stdin** —— 提示符不存在了，转义序列自然也没了。
+        """
         import fr_cli.security.security as security_mod
         self._clean_env(monkeypatch)
         _set_tty(monkeypatch, True)
@@ -489,7 +498,10 @@ class TestSecurityPathNoLeak:
         monkeypatch.setattr("builtins.input",
                             lambda prompt="": (seen.append(prompt), "n")[1])
         security_mod.ask("sec_read", "MANUAL.md", "zh", {}, {}, {})
-        assert seen and "\033[" not in seen[0] and "?[" not in seen[0]
+        assert seen == [], "统一方向键后确认不应再调用 input()"
+        # 打印出来的内容同样干净
+        text = "".join(sys.stdout.chunks)
+        assert "\033[" not in text and "?[" not in text
 
     def test_ask_keeps_ansi_on_plain_tty(self, monkeypatch):
         """普通 TTY(非代理): 颜色原样透传, 不误剥"""
@@ -498,31 +510,58 @@ class TestSecurityPathNoLeak:
         _set_tty(monkeypatch, True)
         ui.set_no_color(False)
         # 模拟 import 时开着色的常量快照(pytest 收集期多半非 TTY, 常量是空串)
+        # ⚠️ 只能 patch security 模块**确实存在**的颜色常量 —— v2.8.15 起
+        # 选项由选择器渲染，security 层不再用 CYAN 打选项行。
         for name, code in (("RED", "\033[91m"), ("BOLD", "\033[1m"),
-                           ("YELLOW", "\033[93m"), ("CYAN", "\033[96m"),
-                           ("RESET", "\033[0m")):
+                           ("YELLOW", "\033[93m"), ("RESET", "\033[0m")):
             monkeypatch.setattr(security_mod, name, code)
         fake = _PlainStdout()
         monkeypatch.setattr(sys, "stdout", fake)
         monkeypatch.setattr("builtins.input", lambda prompt="": "n")
         security_mod.ask("sec_read", "MANUAL.md", "zh", {}, {}, {})
         text = "".join(fake.chunks)
-        assert "\033[91m" in text and "\033[96m" in text
+        assert "\033[91m" in text and "\033[93m" in text
         assert "?[" not in text
 
-    def test_retry_hint_strips_under_proxy(self, monkeypatch):
-        """未识别输入的重试提示同样走 print_styled"""
+    def test_unrecognized_answer_denies_without_loop(self, monkeypatch):
+        """非法答案 → 按拒绝处理(fail-closed)，且**不得死循环**。
+
+        v2.8.14 修：broker 分支此前是"打一行重试提示、重新等一次"，但等待句柄
+        是一次性的（``threading.Event`` 置位后再 ``wait`` 会**立刻返回同一个
+        答案**）→ 确认永远等不到新答案，REPL 永久卡死。
+        """
+        import threading
+        import time
+
         import fr_cli.security.security as security_mod
+        from fr_cli.security.interactive import BROKER
+
         self._clean_env(monkeypatch)
         _set_tty(monkeypatch, True)
         ui.set_no_color(False)
-        answers = iter(["x", "n"])
         monkeypatch.setattr(sys, "stdout", _ProxyStdout())
-        monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
-        security_mod.ask("sec_read", "MANUAL.md", "zh", {}, {}, {})
-        text = "".join(sys.stdout.chunks)
-        assert "请输入 Y/A/F/N 之一" in text
-        assert "\033[" not in text and "?[" not in text
+        BROKER.enable()
+        try:
+            result = {}
+
+            def worker():
+                result["v"] = security_mod.ask(
+                    "sec_read", "MANUAL.md", "zh", {}, {}, {}
+                )[0]
+
+            t = threading.Thread(target=worker, daemon=True)
+            t.start()
+            deadline = time.time() + 3
+            while time.time() < deadline and not BROKER.has_pending():
+                time.sleep(0.01)
+            assert BROKER.has_pending(), "确认请求没有注册"
+            BROKER.deliver("x")          # 既不是 y/a/f/n —— 异常投递
+            t.join(timeout=5)
+            assert not t.is_alive(), "非法答案导致死循环"
+            assert result["v"] is False
+        finally:
+            BROKER.cancel_all()
+            BROKER.disable()
 
     def test_sandbox_auto_echo_strips_under_proxy(self, monkeypatch):
         """command/security.py 的 sandbox_auto 自动放行回显也不泄漏"""

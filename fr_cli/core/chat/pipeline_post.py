@@ -57,7 +57,7 @@ def _post_process(state, updated_messages, txt, usage, response_time, u, lang):
             for i, rec in enumerate(recommendations[:5], 1):
                 print_styled(f"  {DIM}[{i}]{RESET} {CYAN}{rec['cmd']}{RESET} - {rec['desc']}")
 
-    # 智能插件进化检测 & Agent 分身检测(统一入口)
+    # 智能插件进化检测 & Agent 实例检测(统一入口)
     # 无头模式下由 detect_*_artifact 内部自行短路(会 input() 索要名称)
     from fr_cli.agent.artifact_detector import detect_plugin_artifact, detect_agent_artifact
     detect_plugin_artifact(txt, lang, state)

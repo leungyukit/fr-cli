@@ -30,22 +30,38 @@ def _cmd_save(state, parts):
 
 
 
+def _pick_session(state, ss, prompt):
+    """从会话列表里挑一个 —— 统一方向键选择（v2.8.15）。
+
+    返回选中的下标（int）；用户取消 / 非交互环境返回 None。
+    """
+    from fr_cli.security.interactive import ask_choice
+    choices = [(str(i), s["name"]) for i, s in enumerate(ss)]
+    value = ask_choice(prompt, choices, state=state, default_index=0)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _cmd_load(state, parts):
     ss = get_sessions()
     if not ss:
         print(T("no_sess", state.lang))
         return False
-    for i, s in enumerate(ss):
-        print(f"  [{i}] {s['name']}")
-    idx = input(f"{YELLOW}ID: {RESET}").strip()
-    if idx.isdigit():
-        sp = T("sys_prompt", state.lang)
-        ok, m, name = load_sess(int(idx), sp)
-        if ok:
-            state.messages = m
-            state.update_session_name(name)
-            state.context_summary = load_context(name)
-            print(f"{GREEN}{T('ok_sess_load', state.lang, name)}{RESET}")
+    idx = _pick_session(state, ss, "选择要加载的会话:")
+    if idx is None:
+        print(f"{DIM}已取消。{RESET}")
+        return False
+    sp = T("sys_prompt", state.lang)
+    ok, m, name = load_sess(idx, sp)
+    if ok:
+        state.messages = m
+        state.update_session_name(name)
+        state.context_summary = load_context(name)
+        print(f"{GREEN}{T('ok_sess_load', state.lang, name)}{RESET}")
     return False
 
 
@@ -55,10 +71,24 @@ def _cmd_del(state, parts):
     if not ss:
         print(T("no_sess", state.lang))
         return False
-    for i, s in enumerate(ss):
-        print(f"  [{i}] {s['name']}")
-    idx = input(f"{YELLOW}ID: {RESET}").strip()
-    if idx.isdigit() and del_sess(int(idx)):
+    idx = _pick_session(state, ss, "选择要删除的会话:")
+    if idx is None:
+        print(f"{DIM}已取消。{RESET}")
+        return False
+    # 删除不可逆 → 二次确认（默认停在「取消」）。
+    # ⚠️ 方向键选择器默认选中第一项，没有这道确认的话**敲一次回车就会删掉会话**。
+    from fr_cli.security.interactive import ask_choice
+    name = ss[idx]["name"] if 0 <= idx < len(ss) else "?"
+    confirmed = ask_choice(
+        f"确认删除会话 [{name}]?（不可撤销）",
+        [("y", "删除"), ("n", "取消")],
+        state=state,
+        default_index=1,
+    )
+    if confirmed != "y":
+        print(f"{DIM}已取消。{RESET}")
+        return False
+    if del_sess(idx):
         print(GREEN + T("ok_sess_del", state.lang) + RESET)
     return False
 
@@ -111,7 +141,7 @@ def _cmd_session_del(state, parts):
 
 
 def _cmd_new(state, parts):
-    """开创新轮回 —— 重置会话、生成新 UUID、重新显示启动画面"""
+    """开启新会话 —— 重置会话、生成新 UUID、重新显示启动画面"""
     from fr_cli.repl.bootstrap import print_startup_banner
     from fr_cli.lang.i18n import T
 
@@ -135,7 +165,7 @@ def _cmd_new(state, parts):
             pass
 
     # 6. 显示当前状态摘要
-    print(f"{GREEN}[OK] 已开启新会话 —— 轮回重置，道号焕然一新。{RESET}")
+    print(f"{GREEN}[OK] 已开启新会话 —— 会话已重置，重新开始。{RESET}")
     print(f"{DIM}   Session ID: {state.session_id}{RESET}")
     print(f"{DIM}   工作目录: {getattr(state.vfs, 'cwd', '未配置')}{RESET}")
     print(f"{DIM}   模型: {state.display_provider}/{state.display_model}{RESET}")

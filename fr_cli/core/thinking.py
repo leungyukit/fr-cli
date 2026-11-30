@@ -1,10 +1,10 @@
 """
-思维引擎 —— 造化推演
+思维引擎 —— 深度推理
 支持 CoT（思维链）、ToT（思维树）、ReAct（推理+行动）三种思维模式。
 在最终回答前，让大模型按照人类思维范式进行问题拆解和自我反馈验证。
 """
 
-COT_PROMPT_ZH = """你是一个深度思考专家。用户提出了以下问题，请严格按照以下步骤进行完整的思维推演：
+COT_PROMPT_ZH = """你是一个深度思考专家。用户提出了以下问题，请严格按照以下步骤进行完整的思维推理：
 
 步骤1 — 问题拆解：将用户问题分解为若干个独立的子问题，明确每个子问题的核心诉求。
 步骤2 — 信息评估：列出已知信息、缺失信息、以及可能需要验证的假设。
@@ -89,7 +89,7 @@ Construct the thought tree:"""
 REACT_SYSTEM_ENHANCEMENT_ZH = """
 
 ---
-【ReAct 推演模式已激活】
+【ReAct 推理模式已激活】
 在回答用户问题时，请严格遵循 ReAct（Reasoning + Acting）范式：
 
 1. Thought（观察与思考）：
@@ -166,7 +166,7 @@ class ThinkingEngine:
         根据思维模式对用户问题进行预处理分析。
 
         Returns:
-            reasoning_text (str or None): 对于 cot/tot，返回思维推演文本；
+            reasoning_text (str or None): 对于 cot/tot，返回思维推理文本；
                                           对于 react，返回 system prompt 增强片段；
                                           对于 direct，返回 None。
         """
@@ -184,7 +184,7 @@ class ThinkingEngine:
             return None
 
     def _run_cot(self, state, user_input, lang):
-        """执行思维链推演（额外一次 LLM 调用，流式输出）"""
+        """执行思维链推理（额外一次 LLM 调用，流式输出）"""
         from fr_cli.core.stream import stream_cnt
         from fr_cli.ui.ui import DIM, RESET, print_styled
 
@@ -201,7 +201,7 @@ class ThinkingEngine:
         return txt.strip() if txt else None
 
     def _run_tot(self, state, user_input, lang):
-        """执行思维树推演（额外一次 LLM 调用，流式输出）"""
+        """执行思维树推理（额外一次 LLM 调用，流式输出）"""
         from fr_cli.core.stream import stream_cnt
         from fr_cli.ui.ui import DIM, RESET, print_styled
 

@@ -72,9 +72,17 @@ class WenxinLLMClient(BaseLLMClient):
                         try:
                             data = json.loads(data_str)
                             content = ""
+                            finish_reason = None
                             if 'choices' in data and len(data['choices']) > 0:
-                                delta = data['choices'][0].get('delta', {})
+                                choice = data['choices'][0]
+                                delta = choice.get('delta', {})
                                 content = delta.get('content', '')
-                            yield {"content": content, "usage": None}
+                                # 结束原因 —— 不透出 finish_reason 的话，
+                                # 截断检测对文心端点完全失效（分不出"被截断"）
+                                finish_reason = choice.get('finish_reason') or None
+                            chunk = {"content": content, "usage": None}
+                            if finish_reason:
+                                chunk["finish_reason"] = finish_reason
+                            yield chunk
                         except json.JSONDecodeError:
                             pass

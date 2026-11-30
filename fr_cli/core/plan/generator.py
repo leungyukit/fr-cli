@@ -242,13 +242,16 @@ def render_plan(plan: Dict[str, Any], lang: str = "zh") -> str:
         if summary:
             lines.append(f"{DIM}策略：{summary}{RESET}")
         lines.append(f"{CYAN}执行步骤：{RESET}")
+        # v2.8.15:每步带状态符号（待执行 ○）—— 与增强版 UI / 执行汇总同一套符号
+        from fr_cli.core.plan_ui import render_status_icon, render_status_legend
+        pending_icon = render_status_icon("pending")
         for i, step in enumerate(steps, 1):
             desc = step.get("description", "")
             tool = step.get("tool")
             params = step.get("params", {})
             reasoning = step.get("reasoning", "")
             tool_str = f"【调用：{tool}({json.dumps(params, ensure_ascii=False)})】" if tool else "（无需工具）"
-            lines.append(f"  {i}. {desc}")
+            lines.append(f"  {pending_icon} {i}. {desc}")
             lines.append(f"     {tool_str}")
             if reasoning:
                 lines.append(f"     {DIM}理由：{reasoning}{RESET}")
@@ -257,15 +260,22 @@ def render_plan(plan: Dict[str, Any], lang: str = "zh") -> str:
         if summary:
             lines.append(f"{DIM}Strategy: {summary}{RESET}")
         lines.append(f"{CYAN}Steps:{RESET}")
+        from fr_cli.core.plan_ui import render_status_icon, render_status_legend
+        pending_icon = render_status_icon("pending")
         for i, step in enumerate(steps, 1):
             desc = step.get("description", "")
             tool = step.get("tool")
             params = step.get("params", {})
             reasoning = step.get("reasoning", "")
             tool_str = f"[invoke {tool}({json.dumps(params, ensure_ascii=False)})]" if tool else "(no tool)"
-            lines.append(f"  {i}. {desc}")
+            lines.append(f"  {pending_icon} {i}. {desc}")
             lines.append(f"     {tool_str}")
             if reasoning:
                 lines.append(f"     {DIM}Reason: {reasoning}{RESET}")
+
+    # v2.8.15:状态图例 —— 告诉用户符号含义（执行后会换成实际状态）
+    # 前缀按语言走（此前硬编码中文"图例:" → 英文界面出现中英混排）
+    legend_prefix = "图例:" if lang == "zh" else "Legend:"
+    lines.append(f"{DIM}  {legend_prefix} {render_status_legend(lang)}{RESET}")
 
     return "\n".join(lines)

@@ -260,3 +260,42 @@ def test_repo_has_no_banned_files():
             if hit and hit[0] == "ERROR":
                 bad.append(rel)
     assert bad == []
+
+
+# ------------------------------------------------------- 陈旧产物残留检测
+def test_stale_member_flagged_as_error():
+    """产物里有"源码树中已不存在"的包文件 → 必须报 ERROR。
+
+    真实场景：源码删了某个模块，但仓库根目录的 build/lib（gitignored）
+    里还留着旧副本 —— setuptools 的 build_py 不清理它，任何"直接在源码树里
+    构建"的路径（python -m build --wheel / pip wheel . / pip install .）
+    都会把它打进产物。
+    """
+    findings = check_release.audit_stale_members(
+        "demo.whl", ["fr_cli/ui/hanli.py", "fr_cli/core/core.py"])
+    errors = [f for f in findings if f.level == "ERROR"]
+    assert len(errors) == 1, f"应恰好报 1 条，实际: {findings}"
+    assert "hanli.py" in errors[0].kind
+
+
+def test_existing_member_not_flagged():
+    """源码树里还在的文件不该被误报。"""
+    findings = check_release.audit_stale_members(
+        "demo.whl", ["fr_cli/core/core.py", "fr_cli/ui/ui.py"])
+    assert findings == [], f"现存文件被误报了: {findings}"
+
+
+def test_sdist_prefix_stripped():
+    """sdist 成员带一层 <name>-<version>/ 根目录，映射时要剥掉。"""
+    findings = check_release.audit_stale_members(
+        "demo.tar.gz", ["fr_cli-2.8.14/fr_cli/core/core.py"])
+    assert findings == [], f"sdist 成员被误报了: {findings}"
+
+
+def test_non_package_members_ignored():
+    """dist-info / PKG-INFO 等非包成员不参与陈旧判定。"""
+    findings = check_release.audit_stale_members(
+        "demo.whl",
+        ["fr_cli-2.8.14.dist-info/METADATA", "fr_cli-2.8.14.dist-info/RECORD",
+         "fr_cli.egg-info/PKG-INFO"])
+    assert findings == [], f"非包成员被误报了: {findings}"

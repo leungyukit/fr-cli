@@ -84,31 +84,39 @@ def _cmd_stock_setup(state, parts):
         ("tushare", "tushare 数据接口（需 token）"),
         ("trade", "券商/量化交易 API（仅配置框架）"),
     ]
-    for i, (sid, desc) in enumerate(sources, 1):
-        marker = f" {YELLOW}当前{RESET}" if cfg.get("default_source") == sid else ""
-        print(f"  {CYAN}[{i}]{RESET} {sid} — {DIM}{desc}{RESET}{marker}")
-
-    try:
-        choice = input(f"\n{YELLOW}数据源编号 (回车跳过): {RESET}").strip()
-    except (EOFError, KeyboardInterrupt):
+    # v2.8.15:统一方向键选择（此前是敲编号）
+    from fr_cli.security.interactive import ask_choice
+    # 默认停在**当前**数据源上 —— 否则直接回车会把已配好的源覆盖成第一个
+    current = cfg.get("default_source")
+    default_idx = next(
+        (i for i, (sid, _d) in enumerate(sources) if sid == current), 0
+    )
+    choice = ask_choice(
+        "选择数据源",
+        [(sid, desc) for sid, desc in sources],
+        state=state,
+        default_index=default_idx,
+    )
+    if choice is None:
         print(f"\n{DIM}已取消。{RESET}")
         return False
-
-    if choice:
-        if choice.isdigit() and 1 <= int(choice) <= len(sources):
-            cfg["default_source"] = sources[int(choice) - 1][0]
-        else:
-            print(f"{RED}[x] 无效编号{RESET}")
-            return False
+    cfg["default_source"] = choice
 
     for sid in ("akshare", "mairui", "tushare"):
         scfg = cfg.setdefault(sid, {})
-        default_enabled = "y" if scfg.get("enabled") else "n"
-        try:
-            en = input(f"\n{YELLOW}启用 {sid}? [{default_enabled}/N]: {RESET}").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            en = ""
-        scfg["enabled"] = en in ("", "y", "yes") if default_enabled == "y" else en in ("y", "yes")
+        default_enabled = bool(scfg.get("enabled"))
+        en = ask_choice(
+            f"启用 {sid}?",
+            [("y", "启用"), ("n", "不启用")],
+            state=state,
+            default_index=0 if default_enabled else 1,
+        )
+        if en is None:
+            # 取消 / 非交互 → **保持原值**。
+            # （直接写成 (en == "y") 会在取消时把三个源统统静默关掉。）
+            print(f"{DIM}（跳过 {sid} 的启用设置，保持原值）{RESET}")
+        else:
+            scfg["enabled"] = (en == "y")
 
         if scfg["enabled"] and sid in ("mairui", "tushare"):
             key_label = "Token" if sid == "tushare" else "API Key"

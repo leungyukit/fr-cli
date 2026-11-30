@@ -13,7 +13,7 @@ from fr_cli.agent.manager import (
 
 
 def _cmd_agent_cron_add(state, parts):
-    """为 Agent 分身添加定时任务"""
+    """为 Agent 实例添加定时任务"""
     from fr_cli.gatekeeper.manager import read_daemon_config, sync_gatekeeper_cron_jobs
     arg1 = parts[1] if len(parts) > 1 else ""  # agent_name
     arg2 = parts[2] if len(parts) > 2 else ""  # interval
@@ -58,7 +58,7 @@ def _cmd_agent_cron_add(state, parts):
 
 
 def _cmd_agent_cron_list(state, parts):
-    """列出 Agent 分身定时任务"""
+    """列出 Agent 实例定时任务"""
     from fr_cli.gatekeeper.manager import read_daemon_config
     cfg = read_daemon_config()
     agent_crons = cfg.get("agent_crons", [])
@@ -74,7 +74,7 @@ def _cmd_agent_cron_list(state, parts):
 
 
 def _cmd_agent_cron_del(state, parts):
-    """删除 Agent 分身定时任务"""
+    """删除 Agent 实例定时任务"""
     from fr_cli.gatekeeper.manager import read_daemon_config, sync_gatekeeper_cron_jobs
     arg1 = parts[1] if len(parts) > 1 else ""
     if not arg1 or not arg1.isdigit():

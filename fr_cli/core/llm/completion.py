@@ -37,6 +37,17 @@ from typing import Any, Dict, List, Optional, Tuple
 #: 默认单次生成上限（token）
 DEFAULT_MAX_TOKENS = 4096
 
+#: 预算不足时的**升级次数**（每次把 max_tokens 翻倍；不含首次调用）
+#:
+#: 升级序列：``起始预算 → ×2 → ×2``，每次翻倍后取
+#: :data:`MAX_BUDGET_MAX_TOKENS` 与新值的较小者。
+#: 起始 4096 时实际是 ``4096 → 8192 → 16384``；
+#: 起始预算更高时（例如 20000）一次升级即到 32768 上限。
+MAX_BUDGET_RETRIES = 2
+
+#: 预算不足时 max_tokens 的上限（起始预算 ≥ 该值时，一次升级即到顶）
+MAX_BUDGET_MAX_TOKENS = 32768
+
 #: **强**思考特征：谈论"该怎么回答"的元指令 —— 正常答案里几乎不会出现。
 #: 命中即判定该句是思考残留。
 _STRONG_THINKING_MARKERS = (
@@ -168,10 +179,19 @@ def _key_ok(client: Any) -> bool:
 
 def _run_once(client: Any, model: str, messages: List[Dict[str, Any]],
               max_tokens: int, timeout: Optional[int]) -> Tuple[str, Dict[str, Any]]:
-    """跑一次流式调用，把正文攒成一整段返回，同时带回 usage。"""
+    """跑一次流式调用，把正文攒成一整段返回，同时带回 usage 与 finish_reason。
+
+    Returns:
+        ``(text, usage, finish_reason)``。
+        ``finish_reason == "length"`` 表示输出被 max_tokens 截断 ——
+        ``text`` 为空说明**预算被推理吃光**（调用方应加大 ``max_tokens`` 重试，
+        而不是把思考当答案）；``text`` 非空说明是**半截答案**（同样不完整，
+        调用方应如实告知用户）。
+    """
     text = ""
     reasoning_text = ""
     usage: Dict[str, Any] = {}
+    finish_reason: Optional[str] = None
     response = client.stream_chat(
         model=model,
         messages=messages,
@@ -188,11 +208,20 @@ def _run_once(client: Any, model: str, messages: List[Dict[str, Any]],
                 text += ctext
         if chunk.get("usage"):
             usage = chunk["usage"]
+        if chunk.get("finish_reason"):
+            finish_reason = chunk["finish_reason"]
     if not text and reasoning_text:
+        if finish_reason == "length":
+            # 输出被 max_tokens 截断 —— 推理模型把预算全花在思考上，答案通道
+            # 一个字都没吐。此时 reasoning_content 里是**思考**，不是答案，
+            # 绝不能拿去当答案输出（实测 stepfun step-5：reasoning 7131 字符、
+            # content 0 字符、finish_reason=length）。
+            # 交由上层加大预算重试。
+            return "", usage, "length"
         # 兜底：部分 provider（火山方舟 coding endpoint 等）只把答案放在
         # reasoning_content 里 —— 此时把思考内容当作答案，避免「答非所问」
         text = reasoning_text
-    return text, usage
+    return text, usage, finish_reason
 
 
 def complete_text_ex(
@@ -211,7 +240,20 @@ def complete_text_ex(
     因此这里保留 usage 而不是丢掉。
 
     Returns:
-        ``(text, error, usage)`` —— 成功时 error 为 None；失败时 text 为 None。
+        ``(text, error, usage)`` —— **三态**：
+
+        ==============  ==============  ====================================
+        text            error           含义
+        ==============  ==============  ====================================
+        有              None            完全成功
+        None            有              彻底失败（没拿到任何内容）
+        **有**          **有**          **部分成功**：内容被 token 预算截断，
+                                       ``text`` 是**不完整**的答案
+        ==============  ==============  ====================================
+
+        第三种是"整体失败但已成功部分要保留"的形态（与 ``Result.fail(error,
+        data=...)`` 同一思路）—— 调用方**必须**同时看 text 和 error：
+        只看 error 会丢掉已产出的内容，只看 text 会把半截答案当成完整答案。
     """
     if not client or not model:
         return None, "模型未配置", {}
@@ -229,17 +271,75 @@ def complete_text_ex(
 
     attempts = max(1, int(DEFAULT_RETRY) + 1)
 
-    def _attempt(c, m):
-        return _run_once(c, m, messages, max_tokens, timeout)
-
-    text = ""
-    usage: Dict[str, Any] = {}
-    try:
-        text, usage = call_with_retry(
-            lambda _n: _attempt(client, model),
+    def _call(c, m, mt):
+        """跑一轮（带瞬时错误重试），返回 (text, usage, finish_reason)。"""
+        return call_with_retry(
+            lambda _n: _run_once(c, m, messages, mt, timeout),
             attempts=attempts,
             backoff=DEFAULT_BACKOFF,
             should_retry=is_transient,
+        )
+
+    def _with_budget_retry(c, m, mt):
+        """预算自适应：推理吃光 max_tokens 时翻倍重试。
+
+        推理模型（stepfun step-5 等）的思考与答案**共享** max_tokens 预算。
+        预算不够时思考把额度用光，答案通道一个字都吐不出来
+        （finish_reason=length、content 为空）。此时只有加大预算重试才有答案 ——
+        把思考当答案是错的。
+
+        升级序列：``起始预算 → ×2 → ×2``（共 :data:`MAX_BUDGET_RETRIES` 次升级）。
+        起始 4096 时实际是 ``4096 → 8192 → 16384``；起始预算更高时可到 32768 上限。
+
+        Returns:
+            ``(text, usage, finish_reason, budget_exhausted)``
+            ``budget_exhausted`` 为 True 表示加大预算后仍被截断
+            （此时 ``text`` 可能是**不完整**的答案，也可能为空）。
+            ``usage`` 与返回的 ``text`` **同源**（同一轮调用）——
+            否则 token 统计会和实际产出对不上。
+
+            ⚠️ **已知取舍**：被重试掉的那些轮次消耗的 token **不进**这里的
+            ``usage``（只报产出最长那一轮）。这是"同源"原则的必然结果：
+            要么统计对不上文本，要么统计对不上开销。
+            流式路径（``core/stream.py``）不受此限 —— 它把各轮**累加**后上报，
+            ``/usage`` 的开销口径以流式路径为准。
+        """
+        budget = int(mt or DEFAULT_MAX_TOKENS)
+        saw_length = False
+        best_text = ""
+        best_usage: Dict[str, Any] = {}
+        last_usage: Dict[str, Any] = {}
+        for _ in range(MAX_BUDGET_RETRIES + 1):
+            text, usage, finish = _call(c, m, budget)
+            last_usage = usage or {}
+            if text and finish != "length":
+                return text, usage, finish, False
+            if finish == "length":
+                # 预算被推理吃光 —— 有文本也是**截断**的答案，不算完整
+                saw_length = True
+                if len(text or "") > len(best_text):
+                    best_text = text or ""
+                    best_usage = last_usage
+            elif not saw_length:
+                # 从没出现过预算问题（正常结束但没内容）—— 不盲目重试
+                return text, usage, finish, False
+            if budget >= MAX_BUDGET_MAX_TOKENS:
+                break
+            budget = min(budget * 2, MAX_BUDGET_MAX_TOKENS)
+        # 预算翻到上限仍截断 —— 返回最长的一次（可能不完整），并标记截断。
+        # usage 必须与返回的文本同源（取产出最长那一轮的），否则 /usage 的
+        # token 统计会与用户看到的文本对不上。
+        if best_text:
+            return best_text, best_usage, "length", True
+        return "", last_usage, "length", True
+
+    text = ""
+    usage: Dict[str, Any] = {}
+    finish_reason: Optional[str] = None
+    budget_exhausted = False
+    try:
+        text, usage, finish_reason, budget_exhausted = _with_budget_retry(
+            client, model, max_tokens
         )
     except Exception as e:
         # 降级：主模型彻底失败 → 换备用 provider 再试一次
@@ -248,19 +348,33 @@ def complete_text_ex(
             return None, describe_error(e), usage
         fb_client, fb_model = fb
         try:
-            text, usage = call_with_retry(
-                lambda _n: _attempt(fb_client, fb_model),
-                attempts=attempts,
-                backoff=DEFAULT_BACKOFF,
-                should_retry=is_transient,
+            text, usage, finish_reason, budget_exhausted = _with_budget_retry(
+                fb_client, fb_model, max_tokens
             )
         except Exception as e2:
             return None, describe_error(e2), usage
 
     if not text or not text.strip():
+        if budget_exhausted:
+            # 如实说明"被截断"，而不是把思考当答案糊弄用户
+            return None, (
+                "模型输出被 token 预算截断（推理占满预算，答案未生成）；"
+                "请调大 max_tokens 或换用更快/更省的模型"
+            ), usage
         return None, "模型返回空内容", usage
     # 剥离开头偶发混入的思考段落（provider 把 thinking 写进 content 时的兜底）
-    return strip_thinking_leak(text), None, usage
+    text = strip_thinking_leak(text)
+    if budget_exhausted:
+        # **部分成功**：内容被截断 —— 同时交出内容与错误。
+        #
+        # 此前这里直接 ``return text, None, usage`` —— err 是 None，调用方
+        # （团队聚合 / 蜂群汇总）会以为"完全成功"，把半截答案当成最终结论
+        # 呈现给用户。现在把截断如实报出来，内容照旧保留。
+        return text, (
+            "模型输出被 token 预算截断（推理占满预算，答案可能不完整）；"
+            "请调大 max_tokens 或换用更快/更省的模型"
+        ), usage
+    return text, None, usage
 
 
 def complete_text(
@@ -290,6 +404,8 @@ def complete_text(
 
     Returns:
         ``(text, error)`` —— 成功时 error 为 None；失败时 text 为 None。
+        **注意**：token 预算耗尽且只产出了**半截**答案时，两者都非空 ——
+        ``text`` 是不完整内容，``error`` 说明被截断（见 :func:`complete_text_ex`）。
     """
     text, err, _usage = complete_text_ex(
         client, model, messages,

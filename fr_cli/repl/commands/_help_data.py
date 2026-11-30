@@ -18,7 +18,7 @@ _NEW_COMMANDS: List[Tuple[str, str, str]] = [
     ("/competitor_gaps", "竞品监控能力缺口扫描(dynamic_builder 主动扫领域)", "[NEW]新功能"),
     ("/competitor_gaps scan / show / add", "扫 / 看 / 推 review", "[NEW]新功能"),
     ("/dream", "梦境整理(空闲时自动整理长期记忆)", "[NEW]新功能"),
-    ("/mcp_*", "MCP 外部神通(连接外部工具)", "[NEW]新功能"),
+    ("/mcp_*", "MCP 外部工具(连接外部工具)", "[NEW]新功能"),
 ]
 
 # 单个命令的简短说明(用于 /help <command>)
@@ -113,7 +113,7 @@ HELP_GROUPS_ZH: List[Tuple[str, List[Tuple[str, str, str]]]] = [
         ("/agent_show <name>", "查看 Agent", "/agent_show coder"),
         ("/agent_edit <name> <type>", "编辑设定", "/agent_edit coder persona"),
         ("/agent_run <name>", "运行 Agent", "/agent_run coder"),
-        ("/agent_forge <name>", "代码铸造", "/agent_forge coder"),
+        ("/agent_forge <name>", "提取代码", "/agent_forge coder"),
         ("/agent_model <name> [cfg]", "专属模型", "/agent_model coder deepseek:deepseek-chat"),
         ("/agent_team on|off", "团队协作开关", "/agent_team on"),
         ("/master on|off|status", "主控开关", "/master on"),

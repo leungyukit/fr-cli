@@ -1,5 +1,5 @@
 """
-Agent @ 前缀调度器 —— 让用户在 REPL 中通过 @agent_name 直接调用分身
+Agent @ 前缀调度器 —— 让用户在 REPL 中通过 @agent_name 直接调用 Agent 实例
 
 用法：
     >>> @coder 帮我写一个 Python 快速排序
@@ -78,7 +78,7 @@ def dispatch_agent_call(state, text: str) -> bool:
     # 2) 用户自定义 Agent
     if not agent_exists(agent_name):
         print(f"{RED}[x] Agent [{agent_name}] 不存在。{RESET}")
-        print(f"{DIM}   使用 /agent_create {agent_name} <描述> 创建，或 /agent_list 查看已有分身。{RESET}")
+        print(f"{DIM}   使用 /agent_create {agent_name} <描述> 创建，或 /agent_list 查看已有 Agent 实例。{RESET}")
         return True
 
     print(f"{CYAN}正在召唤 Agent [{agent_name}]...{RESET}")

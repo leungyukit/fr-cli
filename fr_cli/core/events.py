@@ -62,7 +62,7 @@ class V2Events:
     # Command(/xxx 命令)
     COMMAND_EXECUTED = "command.executed"
 
-    # Agent 分身
+    # Agent 实例
     AGENT_INVOKED = "agent.invoked"
     AGENT_RESPONDED = "agent.responded"
     AGENT_FAILED = "agent.failed"

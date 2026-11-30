@@ -16,14 +16,14 @@ def strip_code_blocks(text):
 
 
 def confirm_execute(prompt="是否执行", default_yes=True):
-    """交互式确认执行
+    """交互式确认执行 —— 统一方向键选择（v2.8.15）
+
     返回 True 表示用户确认执行，False 表示取消。
+    此前是裸 ``input()`` 敲 Y/N；项目已统一为"只留方向键"。
     """
-    from fr_cli.ui.ui import DIM, RESET
-    suffix = "[Y/n]" if default_yes else "[y/N]"
-    confirm = input(f"{DIM}{prompt}? {suffix}: {RESET}").strip().lower()
-    if default_yes:
-        return not confirm or confirm in ("y", "yes")
-    return confirm in ("y", "yes")
+    from fr_cli.security.interactive import ask_choice
+    choices = [("y", "是"), ("n", "否")]
+    value = ask_choice(prompt, choices, default_index=0 if default_yes else 1)
+    return value == "y"
 
 

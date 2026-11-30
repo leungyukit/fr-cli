@@ -59,11 +59,11 @@ class TestSecurityManagerManual:
 
     def test_manual_asks_for_sandbox(self, fresh_sm, monkeypatch):
         """manual 模式下即使是 sec_read 也要弹窗"""
-        monkeypatch.setattr("builtins.input", lambda _: "y")
+        monkeypatch.setattr("fr_cli.security.security._ask_choice", lambda *a, **k: "y")
         assert fresh_sm.check("sec_read", "README.md") is True
 
     def test_manual_asks_for_system(self, fresh_sm, monkeypatch):
-        monkeypatch.setattr("builtins.input", lambda _: "n")
+        monkeypatch.setattr("fr_cli.security.security._ask_choice", lambda *a, **k: "n")
         assert fresh_sm.check("sec_shell", "whoami") is False
 
 
@@ -75,7 +75,7 @@ class TestSecurityManagerSandboxAuto:
 
     def test_system_keys_still_require_confirm(self, fresh_sm, monkeypatch):
         fresh_sm.set_autonomous_mode("sandbox_auto")
-        monkeypatch.setattr("builtins.input", lambda _: "n")
+        monkeypatch.setattr("fr_cli.security.security._ask_choice", lambda *a, **k: "n")
         for key in SYSTEM_SECURITY_KEYS:
             assert fresh_sm.check(key, f"test-{key}") is False
 

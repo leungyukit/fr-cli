@@ -4,7 +4,7 @@
 from typing import Any, Dict, List, Optional, Tuple
 
 from fr_cli.core.stream import stream_cnt
-from fr_cli.ui.ui import DIM, GREEN, RED, RESET
+from fr_cli.ui.ui import CYAN, DIM, GREEN, RED, RESET, print_styled
 
 from fr_cli.core.plan.generator import render_plan
 from fr_cli.core.plan.prompts import SUMMARY_PROMPT_EN, SUMMARY_PROMPT_ZH
@@ -69,20 +69,32 @@ def execute_step(state, step: Dict[str, Any], step_idx: int,
     Returns:
         (success, result_text)
     """
+    from fr_cli.core.plan_ui import render_status_icon
+
     tool = step.get("tool")
     description = step.get("description", "")
 
     if not tool:
-        # 无需工具，直接记录描述
+        # 无需工具，直接记录描述 —— 这一步是**跳过**（⊘），不是"完成"
+        skip_icon = render_status_icon("skipped")
+        if lang == "zh":
+            print_styled(f"{skip_icon} {DIM}{description or '(无工具步骤，已跳过)'}{RESET}")
+        else:
+            print_styled(f"{skip_icon} {DIM}{description or '(no-tool step, skipped)'}{RESET}")
         return True, f"(info) {description}"
 
     params = _resolve_step_params(step, step_results)
 
     status_label = f"[{step_idx + 1}/{getattr(state, 'active_plan_total_steps', '?')}]"
+    # v2.8.15:执行中标记（青色 ◐）—— 与计划预览/收尾清单同一套符号。
+    # 注意用 print_styled 而不是裸 print：计划模式跑在 REPL 的 patch_stdout
+    # 代理期, 裸打 ANSI 会被 Vt100_Output 把 ESC 换成字面 '?', 用户看到
+    # ?[32m 执行步骤…?[0m 乱码（与 generator.render_plan 同一个坑）。
+    running_icon = render_status_icon("running")
     if lang == "zh":
-        print(f"{GREEN}▸ 执行步骤 {status_label} {description}{RESET}")
+        print_styled(f"{running_icon} {CYAN}执行步骤 {status_label} {description}{RESET}")
     else:
-        print(f"{GREEN}▸ Step {status_label} {description}{RESET}")
+        print_styled(f"{running_icon} {CYAN}Step {status_label} {description}{RESET}")
 
     try:
         if isinstance(tool, str) and tool.startswith("/"):
@@ -102,17 +114,22 @@ def execute_step(state, step: Dict[str, Any], step_idx: int,
 
         if error:
             err_text = str(error)
-            print(f"{RED} [x] {err_text}{RESET}")
+            fail_icon = render_status_icon("failed")
+            print_styled(f"{fail_icon} {RED}{status_label} 失败: {err_text}{RESET}")
             return False, err_text
 
         result_text = str(result) if result is not None else ""
         folded = _fold_text(result_text)
-        print(f"{DIM}{folded}{RESET}")
+        # v2.8.15:成功也要有标记（此前成功步只有折叠结果，没有状态符号）
+        done_icon = render_status_icon("completed")
+        print_styled(f"{done_icon} {GREEN}{status_label} 完成{RESET}")
+        print_styled(f"{DIM}{folded}{RESET}")
         return True, result_text
 
     except Exception as e:
         err_text = str(e)
-        print(f"{RED} [x] {err_text}{RESET}")
+        fail_icon = render_status_icon("failed")
+        print_styled(f"{fail_icon} {RED}{status_label} 失败: {err_text}{RESET}")
         return False, err_text
 
 
@@ -126,14 +143,50 @@ def execute_plan(state, plan: Dict[str, Any], lang: str = "zh") -> List[Tuple[bo
     steps = plan.get("steps", [])
     state.active_plan_total_steps = len(steps)
     step_results: List[Tuple[bool, str]] = []
+    # v2.8.15:逐步记录状态，收尾打印"每步一个彩色符号"的完整清单
+    statuses: List[str] = ["pending"] * len(steps)
 
     for idx, step in enumerate(steps):
         state.plan_step_idx = idx
+        statuses[idx] = "running"
         success, result = execute_step(state, step, idx, step_results, lang)
+        # 无工具的步骤 = **跳过**（不是"完成"）——
+        # 图例里一直有"⊘ 跳过"，但执行器从不产出这个状态 → 用户看到一个
+        # 永不出现的图例项。现在让"无工具步骤"真正落成 skipped。
+        is_info_step = not (isinstance(step, dict) and step.get("tool"))
+        if is_info_step:
+            statuses[idx] = "skipped"
+        else:
+            statuses[idx] = "completed" if success else "failed"
         step_results.append((success, result))
 
     state.plan_step_idx = len(steps)
+
+    # 收尾：完整步骤清单（每步带最终状态符号 + 结果摘要）
+    _print_step_checklist(plan, statuses, step_results, lang)
+
     return step_results
+
+
+def _print_step_checklist(plan: Dict[str, Any], statuses: List[str],
+                          results: List[Tuple[bool, str]], lang: str = "zh") -> None:
+    """打印带状态符号的完整步骤清单（执行收尾）。
+
+    两条进入路径（/mode plan 与 AI 的 enter_plan_mode/exit_plan_mode）都经过
+    execute_plan，所以清单只在这里打印一次，收尾汇总不再重复列一遍步骤。
+    """
+    try:
+        from fr_cli.core.plan_ui import render_step_checklist
+        text = render_step_checklist(plan, statuses, results=results, lang=lang)
+        if not text:
+            return
+        label = "步骤状态:" if lang == "zh" else "Step status:"
+        print_styled(f"{DIM}{label}{RESET}")
+        print_styled(text)
+        print_styled("")
+    except Exception:
+        # 清单渲染失败不影响执行结果返回
+        pass
 
 
 def summarize_execution(state, user_input: str, plan: Dict[str, Any],
@@ -164,10 +217,13 @@ def summarize_execution(state, user_input: str, plan: Dict[str, Any],
         {"role": "user", "content": prompt},
     ]
 
+    # ⚠️ 用 print_styled 而不是裸 print：计划模式跑在 REPL 的 patch_stdout
+    # 代理期，裸打 ANSI 会被 Vt100_Output 把 ESC 换成字面 '?'，
+    # 用户看到 ?[2m正在汇总执行结果...?[0m 乱码（与上面 execute_step 同款坑）。
     if lang == "zh":
-        print(f"{DIM}正在汇总执行结果...{RESET}")
+        print_styled(f"{DIM}正在汇总执行结果...{RESET}")
     else:
-        print(f"{DIM}Summarizing results...{RESET}")
+        print_styled(f"{DIM}Summarizing results...{RESET}")
 
     summary, usage, response_time, interrupted = stream_cnt(
         state.client,

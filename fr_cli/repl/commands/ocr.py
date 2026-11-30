@@ -102,14 +102,21 @@ def _cmd_ocr_config_setup(state):
 
     # 第一步：选择识别引擎
     print(f"\n{DIM}第一步：选择识别引擎{RESET}")
-    print(f"  {CYAN}[1]{RESET} vision — 多模态 Vision API（需配置模型与 Key）")
-    print(f"  {CYAN}[2]{RESET} paddle — 本地 PaddleOCR 引擎（离线识别，需安装 paddleocr）")
-    try:
-        engine_choice = input(f"\n{YELLOW}引擎编号 [1]: {RESET}").strip()
-    except (EOFError, KeyboardInterrupt):
+    # v2.8.15:统一方向键选择（此前是敲编号）
+    from fr_cli.security.interactive import ask_choice
+    engine_choice = ask_choice(
+        "选择识别引擎",
+        [
+            ("vision", "vision — 多模态 Vision API（需配置模型与 Key）"),
+            ("paddle", "paddle — 本地 PaddleOCR 引擎（离线识别，需安装 paddleocr）"),
+        ],
+        state=state,
+        default_index=0,
+    )
+    if engine_choice is None:
         print(f"\n{DIM}已取消。{RESET}")
         return False
-    engine = "paddle" if engine_choice == "2" else "vision"
+    engine = engine_choice
 
     # 若选择 PaddleOCR，直接保存并结束
     if engine == "paddle":
@@ -130,32 +137,34 @@ def _cmd_ocr_config_setup(state):
 
     # 第二步：选择是否复用全局厂商
     print(f"\n{DIM}第二步：选择要复用的全局厂商（可选）{RESET}")
-    print(f"{DIM}若选择厂商，将自动复用其 API Key 与 Base URL；输入 0 表示自定义。{RESET}\n")
-    print(f"  {CYAN}[0]{RESET} 自定义接口")
+    print(f"{DIM}选择厂商将自动复用其 API Key 与 Base URL；选择「自定义接口」则自行填写。{RESET}\n")
+    # v2.8.15:统一方向键选择（此前是敲编号）
+    provider_choices = [("0", "自定义接口")]
     for i, p in enumerate(providers, 1):
-        marker = f" {YELLOW}当前{RESET}" if p["id"] == state.provider else ""
-        print(f"  {CYAN}[{i}]{RESET} {p['id']} — {p['name']}{marker}")
+        marker = " （当前）" if p["id"] == state.provider else ""
+        provider_choices.append((str(i), f"{p['id']} — {p['name']}{marker}"))
 
-    try:
-        choice = input(f"\n{YELLOW}厂商编号 (回车跳过): {RESET}").strip()
-    except (EOFError, KeyboardInterrupt):
+    choice = ask_choice(
+        "选择要复用的厂商",
+        provider_choices,
+        state=state,
+        default_index=0,
+    )
+    if choice is None:
         print(f"\n{DIM}已取消。{RESET}")
         return False
 
     provider = ""
-    if choice:
-        if choice.isdigit():
+    if choice != "0":
+        try:
             idx = int(choice)
-            if idx == 0:
-                provider = ""
-            elif 1 <= idx <= len(providers):
-                provider = providers[idx - 1]["id"]
-            else:
-                print(f"{RED}[x] 编号超出范围{RESET}")
-                return False
-        else:
-            print(f"{RED}[x] 请输入有效编号{RESET}")
+        except (TypeError, ValueError):
+            print(f"{RED}[x] 无效选择{RESET}")
             return False
+        if not (1 <= idx <= len(providers)):
+            print(f"{RED}[x] 编号超出范围{RESET}")
+            return False
+        provider = providers[idx - 1]["id"]
 
     # 第三步：输入模型名
     print(f"\n{DIM}第三步：输入 OCR Vision 模型名{RESET}")
@@ -188,12 +197,23 @@ def _cmd_ocr_config_setup(state):
             print(f"{RED}[x] 自定义接口必须提供 API Key{RESET}")
             return False
     else:
+        # v2.8.15:两个是/否确认 → 统一方向键选择
         try:
-            override = input(f"\n{YELLOW}是否设置专属 Key 覆盖全局配置? [y/N]: {RESET}").strip().lower()
-            if override in ("y", "yes"):
+            override = ask_choice(
+                "是否设置专属 Key 覆盖全局配置?",
+                [("y", "设置"), ("n", "不设置")],
+                state=state,
+                default_index=1,
+            )
+            if override == "y":
                 key = input(f"{YELLOW}专属 API Key: {RESET}").strip()
-            custom_url = input(f"{YELLOW}是否设置自定义 Base URL? [y/N]: {RESET}").strip().lower()
-            if custom_url in ("y", "yes"):
+            custom_url = ask_choice(
+                "是否设置自定义 Base URL?",
+                [("y", "设置"), ("n", "不设置")],
+                state=state,
+                default_index=1,
+            )
+            if custom_url == "y":
                 base_url = input(f"{YELLOW}Base URL: {RESET}").strip()
         except (EOFError, KeyboardInterrupt):
             print(f"\n{DIM}已取消。{RESET}")

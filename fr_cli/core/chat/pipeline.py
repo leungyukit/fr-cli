@@ -3,7 +3,7 @@ pipeline.py —— 直接对话模式主流程(传统 ReAct/CoT/普通对话)
 
 handle_ai_chat 编排:
   1. _route_mode        入口路由(plan / master / direct)
-  2. _resolve_intent     工具加载 + 思维推演 + intent 判定
+  2. _resolve_intent     工具加载 + 思维推理 + intent 判定
   3. _assemble_prompt    system prompt 组装 + 工具/Agent/MCP 注入
   4. _stream_and_respond 流式调用 + 错误处理 + 命令自动执行
   5. _multi_source_blend 多源信息汇总第二轮

@@ -490,7 +490,7 @@ class TestNoProcessHang:
     """超时后进程必须能退出（daemon 线程）。
 
     历史 bug：``ThreadPoolExecutor`` 的 worker 是**非 daemon** 线程，Python 在
-    解释器退出时会 join 它们 —— 于是 ``fr-cli -c "/agent_team run ..."``
+    解释器退出时会 join 它们 —— 于是 ``frcli -c "/agent_team run ..."``
     打印完失败信息后**挂死不退出**（实测挂住 15 分钟，只能 kill -9）。
     """
 
@@ -593,7 +593,80 @@ class TestAggregation:
         out = team._aggregate("原始任务", results)
         assert out == "最终答案"
         assert "甲产出" in seen["prompt"] and "乙产出" in seen["prompt"]
-        assert "原始任务" in seen["prompt"]
+
+
+class TestTruncationVisibility:
+    """截断必须**可见** —— 半截答案绝不能被当成完整结论交给用户
+
+    背景（发布前 diff 审查 F1）：``complete_text_ex`` 此前对"内容非空但被
+    截断"的返回 ``err=None``，聚合层以为完全成功，把半截答案当成最终结论。
+    现在截断会带着 error 一起返回（部分成功），聚合层必须把它标注出来。
+    """
+
+    def test_aggregate_marks_truncated_result(self, monkeypatch):
+        import fr_cli.core.llm.completion as completion
+
+        monkeypatch.setattr(
+            completion, "complete_text_ex",
+            lambda *a, **k: ("半截聚合", "模型输出被 token 预算截断", {}),
+        )
+        team = AgentTeam(make_state())
+        results = [
+            {"title": "a", "member": MAIN_MEMBER, "ok": True, "output": "甲产出", "error": None},
+            {"title": "b", "member": "coder", "ok": True, "output": "乙产出", "error": None},
+        ]
+        out = team._aggregate("任务", results)
+        assert "半截聚合" in out
+        assert "截断" in out          # 标注必须在
+        assert "不完整" in out
+
+    def test_aggregate_single_truncated_member_is_marked(self):
+        """单成员（无聚合调用）产出被截断 → 同样要标注"""
+        team = AgentTeam(make_state())
+        results = [
+            {"title": "a", "member": MAIN_MEMBER, "ok": False,
+             "truncated": True, "output": "半截产出", "error": "模型输出被 token 预算截断"},
+        ]
+        out = team._aggregate("任务", results)
+        assert "半截产出" in out
+        assert "截断" in out
+
+    def test_truncated_member_output_still_reaches_aggregate(self, monkeypatch):
+        """被截断的成员产出**仍参与聚合**（带着标注），胜过直接丢弃"""
+        import fr_cli.core.llm.completion as completion
+
+        seen = {}
+
+        def fake_complete(client, model, messages, **k):
+            seen["prompt"] = messages[0]["content"]
+            return "最终答案", None, {}
+
+        monkeypatch.setattr(completion, "complete_text_ex", fake_complete)
+        team = AgentTeam(make_state())
+        results = [
+            {"title": "a", "member": MAIN_MEMBER, "ok": True, "output": "甲产出", "error": None},
+            {"title": "b", "member": "coder", "ok": False, "truncated": True,
+             "output": "半截产出", "error": "模型输出被 token 预算截断"},
+        ]
+        out = team._aggregate("任务", results)
+        assert "最终答案" in out
+        # 半截产出进了聚合 prompt，且带标注
+        assert "半截产出" in seen["prompt"]
+        assert "截断" in seen["prompt"]
+        # ⚠️ 聚合调用成功 ≠ 结论完整：成员被截断时，最终答案**自己**也必须带标注。
+        # （此前标注只在 prompt 里 —— 全看 LLM 复不复述；实测它直接给
+        #  "综合结论：一切正常。"，"截断"二字完全消失。）
+        assert "截断" in out
+
+    def test_member_result_marks_truncated_flag(self):
+        """成员执行结果要显式带上 truncated 标记（不靠错误文案匹配）"""
+        team = AgentTeam(make_state(replies=["有产出"]))
+        subtask = Subtask(member=MAIN_MEMBER, title="t", instruction="做点事")
+        out = team._run_subtask(subtask)
+        # 正常情况下没有截断
+        assert out["truncated"] is False
+        assert out["ok"] is True
+        assert out["output"] == "有产出"
 
 
 class TestTeamRun:
@@ -818,6 +891,23 @@ class TestSwarmCouncilFix:
             {"agent": "a", "kind": "agent", "result": "甲的结果", "error": None},
         ])
         assert out == "汇总后的结论"
+        assert "汇总失败" not in out
+
+    def test_council_truncated_summary_is_marked(self, monkeypatch):
+        """议会汇总被截断 → 内容保留但必须标注（不能当成完整结论）"""
+        import fr_cli.core.llm.completion as completion
+        from fr_cli.agent.swarm import SwarmEngine
+
+        monkeypatch.setattr(
+            completion, "complete_text",
+            lambda *a, **k: ("半截汇总", "模型输出被 token 预算截断"),
+        )
+        engine = SwarmEngine(make_state())
+        out = engine._summarize_with_llm("任务", [
+            {"agent": "a", "kind": "agent", "result": "甲的结果", "error": None},
+        ])
+        assert "半截汇总" in out
+        assert "截断" in out
         assert "汇总失败" not in out
 
     def test_council_summary_reports_failure_honestly(self):

@@ -177,7 +177,7 @@ def client_supports_tools(client: Any) -> bool:
 
 
 def tool_calls_to_messages(calls: List[ToolCall], results: List[str]) -> List[Dict[str, Any]]:
-    """把工具调用与执行结果转成 OpenAI 协议的消息，供第二轮回填。
+    """把工具调用与执行结果转成 OpenAI 协议的消息，供第二轮对话回填。
 
     Args:
         calls: 工具调用列表

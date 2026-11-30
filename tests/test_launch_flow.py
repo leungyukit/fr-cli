@@ -489,13 +489,11 @@ class TestModelWizard:
         cfg = load_config()
         assert cfg.get("default_provider", "") == ""
 
-        # 模拟输入:provider → compat → model → baseUrl → key(getpass) → f 步(首次必为 default,不询问)
-        with patch("builtins.input", side_effect=[
-            "1",       # a. provider 编号 (deepseek)
-            "1",       # b. compat: OpenAI
-            "1",       # c. model 编号
-            "",        # d. baseUrl 回车
-        ]):
+        # 模拟选择(v2.8.15:选项步骤走统一方向键入口 ask_choice):
+        #   a. provider → "1"(zhipu) ；b. compat 跳过(zhipu 用原生 SDK)；
+        #   c. model → "1" ；d. baseUrl 走自由文本 input
+        with patch("fr_cli.conf.model_wizard.ask_choice", side_effect=["1", "1"]), \
+             patch("builtins.input", side_effect=[""]):
             with patch("getpass.getpass", return_value="test-ds-key"):
                 cfg = run_model_wizard(cfg, mode="setup")
 
@@ -524,14 +522,12 @@ class TestModelWizard:
         cfg = load_config()
         assert cfg["default_provider"] == "zhipu"
 
-        # 输入:provider(3=anthropic) → compat(2=anthropic) → model(1) → baseUrl → f 步选 2(backup)
-        with patch("builtins.input", side_effect=[
-            "3",       # a. provider 编号 (anthropic)
-            "2",       # b. compat: Anthropic
-            "1",       # c. model (claude-sonnet-4-5)
-            "",        # d. baseUrl 回车
-            "2",       # f. 选 backup
-        ]):
+        # 选择(v2.8.15:选项步骤统一走方向键入口 ask_choice,自由文本步骤仍走 input):
+        #   a. provider → "3"(anthropic) ；b. compat → "anthropic" ；
+        #   c. model → "1" ；d. baseUrl 走自由文本 input ；f. 设为 backup → "2"
+        with patch("fr_cli.conf.model_wizard.ask_choice",
+                   side_effect=["3", "anthropic", "1", "2"]), \
+             patch("builtins.input", side_effect=[""]):
             with patch("getpass.getpass", return_value="new-anthropic-key"):
                 cfg = run_model_wizard(cfg, mode="add")
 
@@ -539,12 +535,12 @@ class TestModelWizard:
         assert cfg["backup_provider"] == "anthropic"   # 新设为 backup
 
     def test_wizard_q_at_any_step_cancels(self):
-        """任意步骤按 q 应能取消,cfg 不被破坏"""
+        """任意步骤取消,cfg 不被破坏"""
         from fr_cli.conf.model_wizard import run_model_wizard
         cfg = {"version": 3, "default_provider": "zhipu", "providers": {"zhipu": {"key": "z", "model": "glm-4-flash"}}}
 
-        # 在 a 步按 q
-        with patch("builtins.input", return_value="q"):
+        # 在 a 步取消(v2.8.15:选项步骤走 ask_choice,取消 = 返回 None)
+        with patch("fr_cli.conf.model_wizard.ask_choice", return_value=None):
             cfg = run_model_wizard(cfg, mode="add")
         # cfg 不应被破坏
         assert cfg["default_provider"] == "zhipu"
@@ -554,12 +550,13 @@ class TestModelWizard:
         from fr_cli.conf.model_wizard import run_model_wizard
         cfg = {"version": 3, "default_provider": "zhipu", "providers": {"zhipu": {"key": "z", "model": "glm-4-flash"}}}
 
-        with patch("builtins.input", side_effect=[
-            "1",       # b. compat
-            "1",       # c. model
-            "",        # d. baseUrl
-            "2",       # f. 已有 default(zhipu) → 选 backup
-        ]), patch("getpass.getpass", return_value="test-key"):
+        # 选择(v2.8.15:选项步骤统一走 ask_choice):
+        #   b. compat → "openai" ；c. model → "1" ；d. baseUrl 走 input ；
+        #   f. 已有 default(zhipu) → 设为 backup → "2"
+        with patch("fr_cli.conf.model_wizard.ask_choice",
+                   side_effect=["openai", "1", "2"]), \
+             patch("builtins.input", side_effect=[""]), \
+             patch("getpass.getpass", return_value="test-key"):
             cfg = run_model_wizard(cfg, mode="add", preset_provider="deepseek")
         # 这次应该选了 deepseek 作为 backup
         assert "deepseek" in cfg["providers"]

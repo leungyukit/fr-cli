@@ -28,6 +28,59 @@ _TRIGGERS_SESSION = ["保存会话", "加载会话", "导出会话", "save sessi
 _TRIGGERS_CONFIG = ["切换模型", "换模型", "改模型", "set model", "api key", "api密钥", "切换语言", "设置上限"]
 
 
+def _resolve_msgs(deps, msgs):
+    """为 needs_msgs 工具补齐消息列表。
+
+    历史坑：``needs_msgs=True`` 的工具（save_session / export_session / undo /
+    analyze_image）在**调用方没传 msgs** 时会收到 None。此前只有主对话流水线
+    (pipeline_respond) 会传，于是原生 function calling、MasterAgent、workflow、
+    plan、swarm 这几条路径全都传 None。
+
+    后果是实打实的数据损坏：save_session 把 ``"msgs": null`` 写进了会话文件，
+    下次启动 load_sess 读到 null 再 ``.insert()`` 就抛
+    ``'NoneType' object has no attribute 'insert'``。
+
+    这里做兜底：msgs 为 None 时从 deps.state 取实时列表。
+    deps 在测试 / 极简模式里可能没有 state —— 取不到就返回 None，由工具自己兜底。
+    """
+    if msgs is not None:
+        return msgs
+    state = getattr(deps, "state", None)
+    if state is None:
+        return None
+    getter = getattr(state, "get_messages", None)
+    if not callable(getter):
+        return None
+    try:
+        snapshot = getter()
+    except Exception:
+        return None
+    return snapshot if isinstance(snapshot, list) else None
+
+
+def _resolve_msgs_mutable(deps, msgs):
+    """给**需要就地修改** msgs 的工具取到**活列表**（不是快照副本）。
+
+    与 :func:`_resolve_msgs` 的关键区别：那个返回 ``state.get_messages()``
+    —— 是 ``list(state.messages)`` 的**副本**（只读安全）。
+
+    于是有个静默的坑：``undo`` 对副本 ``pop()`` → ``state.messages`` 一字未动，
+    工具却返回 ``Result.ok("撤销成功")`` —— **报成功但什么都没撤销**。
+    ``analyze_image`` 同理：追加的图片消息随副本一起丢掉，不进历史。
+
+    这里返回 ``state.messages`` **本体**（调用方需自行用
+    ``state.message_lock()`` 加锁后再改）。
+    """
+    state = getattr(deps, "state", None)
+    if state is None:
+        return msgs
+    live = getattr(state, "messages", None)
+    if isinstance(live, list):
+        return live
+    # 拿不到活列表（极简 deps）→ 退回传入的 msgs
+    return msgs
+
+
 class ToolRegistry:
     """工具注册表 —— 单一真相源"""
 
@@ -38,8 +91,14 @@ class ToolRegistry:
         self._tools = {}      # name -> tool_info
         self._aliases = {}    # alias(without /) -> name
 
-    def register(self, name, description="", params=None, security=None, aliases=None, needs_msgs=False, triggers=None):
-        """装饰器：注册一个工具/命令"""
+    def register(self, name, description="", params=None, security=None, aliases=None, needs_msgs=False, triggers=None, mutates_msgs=False):
+        """装饰器：注册一个工具/命令
+
+        Args:
+            mutates_msgs: 该工具会**就地修改**消息列表（undo / analyze_image）。
+                True 时拿到的 msgs 是 ``state.messages`` **本体**而非快照副本 ——
+                对副本 pop / append 等于什么都没发生（undo 会"报成功但不撤销"）。
+        """
         def decorator(func):
             with self._lock:
                 self._tools[name] = {
@@ -49,6 +108,7 @@ class ToolRegistry:
                     "security": security,
                     "aliases": aliases or [],
                     "needs_msgs": needs_msgs,
+                    "mutates_msgs": mutates_msgs,
                     "triggers": triggers or [],
                     "handler": func,
                 }
@@ -148,7 +208,10 @@ class ToolRegistry:
 
         try:
             if tool["needs_msgs"]:
-                raw = tool["handler"](deps, msgs=msgs, **kwargs)
+                if tool.get("mutates_msgs"):
+                    raw = tool["handler"](deps, msgs=_resolve_msgs_mutable(deps, msgs), **kwargs)
+                else:
+                    raw = tool["handler"](deps, msgs=_resolve_msgs(deps, msgs), **kwargs)
             else:
                 raw = tool["handler"](deps, **kwargs)
             return self._normalize(raw)
