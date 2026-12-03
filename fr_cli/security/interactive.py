@@ -521,7 +521,9 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
         from prompt_toolkit import PromptSession
         from prompt_toolkit.formatted_text import FormattedText
         from prompt_toolkit.key_binding import KeyBindings
-        from fr_cli.ui.prompt.selector import Choice, Selector
+        from prompt_toolkit.styles import Style
+        from fr_cli.ui.prompt.selector import Choice, Selector, render_choice_rows
+        from fr_cli.ui.prompt.styles import PROMPT_STYLE
     except Exception:
         return None
 
@@ -539,10 +541,8 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
             parts.append(("class:status-gray", f"  {desc}"))
         if parts:
             parts.append(("class:status-gray", ""))
-        for i, c in enumerate(sel.choices):
-            style = "class:status-cyan" if i == sel.index else "class:status-gray"
-            mark = "❯ " if i == sel.index else "  "
-            parts.append((style, f"{mark}{c.value} {c.label}"))
+        # 选项行统一走 render_choice_rows —— 选中样式的类名只有一处定义
+        parts.extend(render_choice_rows(sel.choices, sel.index))
         parts.append(("class:status-gray", "   ↑↓ 选择 · Enter 确认 · Esc 取消"))
         return FormattedText(parts)
 
@@ -568,7 +568,12 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
         event.app.exit(result="__cancel__")
 
     try:
-        session = PromptSession()
+        # ⚠️ **必须传 style=** —— prompt_toolkit 的默认样式表里没有
+        #    ``class:status-selected`` / ``class:status-gray`` 这些自定义类，
+        #    不传的话它们会**全部回落成默认前景色** —— 选中的选项和没选中的
+        #    长得一模一样，只剩 ❯ 标记能区分（此前实测输出里 0 个颜色序列）。
+        #    这正是「启动时 PyPI 更新提示」没有颜色高亮的原因。
+        session = PromptSession(style=Style.from_dict(PROMPT_STYLE))
         result = session.prompt(_prompt_text, key_bindings=kb)
     except (EOFError, KeyboardInterrupt):
         return None

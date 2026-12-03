@@ -18,6 +18,10 @@
   session.json   — 会话状态（当前任务、上下文延续）
   status.json    — 状态文件（启用状态、统计、时间戳）
 """
+from datetime import datetime
+import os
+
+from fr_cli.agent.dream import DEFAULT_IDLE_DREAM_MINUTES, DreamEngine
 from fr_cli.agent.master_storage import (
     EVOLUTION_FILE,
     MEMORY_FILE,
@@ -74,6 +78,89 @@ class MasterAgent(
         self.session = _load_json(SESSION_FILE, _DEFAULT_SESSION)
         self._status_data = _load_json(STATUS_FILE, _DEFAULT_STATUS)
         self._step_count = 0
+        # 梦境整理引擎 —— 空闲看门狗与每日定时任务共用这一个实例。
+        # 必须共用：dream_index.json 是「读-改-写」，两个实例并发写会互相覆盖。
+        self.dream_engine = DreamEngine(state_provider=lambda: self.state)
+
+    # ---------- 梦境整理（Dream） ----------
+
+    def _dream_config(self) -> dict:
+        """读 master 命名空间配置（缺失或损坏时回落到空 dict）"""
+        cfg = getattr(self.state, "cfg", None) or {}
+        master_cfg = cfg.get("master") if isinstance(cfg, dict) else None
+        return master_cfg if isinstance(master_cfg, dict) else {}
+
+    def dream_idle_minutes(self) -> float:
+        """空闲多少分钟后自动整理长期记忆（0 = 关闭）
+
+        ⚠️ 允许小数 —— 之前这里做 ``int()`` 截断，写 ``0.5``（想表达 30 秒）
+        会被截成 0，而 0 的语义是"关闭" → **静默失效**，用户根本看不出来。
+        """
+        raw = self._dream_config().get("idle_dream_minutes", DEFAULT_IDLE_DREAM_MINUTES)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return float(DEFAULT_IDLE_DREAM_MINUTES)
+        if value < 0:
+            return float(DEFAULT_IDLE_DREAM_MINUTES)
+        return value
+
+    def start_dream_idle_watcher(self, idle_minutes=None, on_dream=None) -> bool:
+        """启动空闲看门狗 —— 长时间无交互时自动整理长期记忆。
+
+        Returns:
+            bool: 是否启动成功（配置关闭 / 非交互环境返回 False）
+        """
+        if idle_minutes is None:
+            idle_minutes = self.dream_idle_minutes()
+        if idle_minutes <= 0:
+            return False
+        # 无头 / 批处理环境不启动：那里根本没有"用户在不在"这回事，
+        # 而且后台线程去抢 LLM 会与主流程并发。
+        if getattr(self.state, "headless", False):
+            return False
+        if os.environ.get("FR_CLI_NON_INTERACTIVE"):
+            return False
+        return self.dream_engine.start_idle_watcher(
+            idle_minutes=idle_minutes,
+            on_dream=on_dream or self._on_dream_finished,
+        )
+
+    def stop_dream_idle_watcher(self) -> bool:
+        """停止空闲看门狗"""
+        return self.dream_engine.stop_idle_watcher()
+
+    def notify_interaction(self):
+        """用户有交互 —— 重置空闲计时"""
+        engine = getattr(self, "dream_engine", None)
+        if engine is not None:
+            engine.notify_interaction()
+
+    def _on_dream_finished(self, result):
+        """空闲看门狗触发后的回调 —— 只落日志，不往终端打印。
+
+        后台线程往 REPL 终端 print 会和 prompt_toolkit 的渲染打架，
+        所以这里只写 Hermes 日志；用户可用 ``/dream status`` 查看结果。
+        """
+        if result.get("skipped"):
+            message = f"Dream skipped (idle): {result.get('reason')}"
+        else:
+            data = result.get("data") or {}
+            message = f"Dream done (idle): {str(data.get('summary', ''))[:120]}"
+        try:
+            hermes = getattr(self.state, "hermes", None)
+            if hermes is not None:
+                hermes._log(message)
+                return
+        except Exception:
+            pass
+        try:
+            from fr_cli.conf.paths import HERMES_DIR, HERMES_LOG_FILE
+            HERMES_DIR.mkdir(parents=True, exist_ok=True)
+            with open(HERMES_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.now().isoformat()}] {message}\n")
+        except Exception:
+            pass
 
     # ---------- 状态管理 ----------
 

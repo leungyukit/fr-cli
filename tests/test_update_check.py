@@ -299,6 +299,13 @@ class TestStartupFlow:
                     payload=None if error else _pypi_payload(version),
                     error=error)
         monkeypatch.setattr(uc, "is_interactive", lambda: interactive)
+        # 编辑版安装（pip install -e .）在生产代码里是**故意**不自动升级的
+        # —— 那会顶掉开发者的本地改动。但本用例断言的是"选了立即更新就真的
+        # 跑 pip"，所以必须把这一层判定固定住：否则在 editable 装的开发环境
+        # 里跑测试，用例会因为**环境**而不是被测行为而失败。
+        monkeypatch.setattr(
+            uc, "is_editable_install", lambda package=uc.PACKAGE_NAME: False
+        )
         pip_calls = []
         monkeypatch.setattr(
             uc, "perform_pip_upgrade",
@@ -365,6 +372,11 @@ class TestStartupFlow:
 
         _patch_pypi(monkeypatch, payload=_pypi_payload("3.0.0"))
         monkeypatch.setattr(uc, "is_interactive", lambda: True)
+        # 同 _prep：editable 判定要固定住，否则开发环境里这条用例会因为
+        # **环境**（本地是 pip install -e .）而到不了被测的 pip 失败分支。
+        monkeypatch.setattr(
+            uc, "is_editable_install", lambda package=uc.PACKAGE_NAME: False
+        )
         monkeypatch.setattr(uc, "perform_pip_upgrade", _fail)
         prompt_answer["answer"] = "y"
 

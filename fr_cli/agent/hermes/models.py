@@ -41,7 +41,7 @@ class Task:
     retries: int = 0
     max_retries: int = 3
     owner: str = "user"
-    task_type: str = "adhoc"      # adhoc | cron | goal_step | command | chat
+    task_type: str = "adhoc"      # adhoc | cron | goal_step | command | chat | daily_dream
     source: str = "repl"          # repl | http | cron | master
     context: Dict = field(default_factory=dict)
     execution_mode: str = "sandbox"  # sandbox | autonomous | interactive

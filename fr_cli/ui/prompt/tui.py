@@ -29,8 +29,13 @@ except ImportError:
 
 from fr_cli.ui.prompt.completer import FanRenCompleter
 from fr_cli.ui.prompt.keys import SHIFT_ENTER, ensure_shift_enter
-from fr_cli.ui.prompt.selector import Choice, Selector
+from fr_cli.ui.prompt.selector import Choice, Selector, render_choice_rows
 from fr_cli.ui.prompt.status import StatusState
+# prompt_toolkit 样式表 —— 住在 ui/prompt/styles.py，**主会话与独立选择器共用**。
+# ⚠️ 别把它挪回本模块：security/interactive.py::_pick_standalone 要用同一张表
+#    （它裸开 PromptSession，漏传 style= 的话自定义样式类会全部回落默认色）。
+# 保留 _PROMPT_STYLE 这个名字：既有测试直接引用它。
+from fr_cli.ui.prompt.styles import PROMPT_STYLE as _PROMPT_STYLE
 from fr_cli.ui.ui import CYAN, DIM, YELLOW, RESET
 from fr_cli.conf.paths import ROOT
 
@@ -44,41 +49,6 @@ _CIRCLED_NUMBERS = "①②③④⑤⑥⑦⑧⑨⑩"
 
 #: 队列面板最多显示几条（其余折叠成"… 还有 N 条"）
 QUEUE_PANEL_MAX_ITEMS = 5
-
-
-# prompt_toolkit 样式表(模块级常量, 便于测试锁定"蓝色箭头"不回退)
-_PROMPT_STYLE = {
-    "indicator": "ansibrightblue bold",
-    "placeholder": "ansibrightblack",
-    "separator": "ansibrightblack",
-    "input-label": "bg:ansicyan ansiblack bold",
-    "hint": "ansiyellow",
-    "status-yellow": "ansiyellow",
-    "status-cyan": "ansibrightcyan",
-    "status-green": "ansigreen",
-    "status-gray": "ansibrightblack",
-    "status-magenta": "ansimagenta",
-    "status-red": "ansired",
-    "status-sep": "ansibrightblack",
-    "completion-menu": "bg:#1e1e1e #ffffff",
-    "completion-menu.completion": "bg:#1e1e1e #cccccc",
-    "completion-menu.completion.current": "bg:#094771 #ffffff bold",
-    "completion-menu.meta": "bg:#1e1e1e #888888",
-    "completion-menu.meta.current": "bg:#094771 #ffffff",
-    "scrollbar.arrow": "bg:#1e1e1e #888888",
-    "scrollbar": "bg:#444444",
-    # 队列面板：灰底白字 —— 排队中的问题要和"正在输入的内容"明显区分开，
-    # 一眼看出它还没被处理。
-    #
-    # ⚠️ 必须显式写 "noreverse"：prompt_toolkit 默认给整个 bottom-toolbar 加
-    # 反显（"bottom-toolbar": "reverse"），而反显会把前景/背景**对调** ——
-    # 不写 noreverse 的话，"灰底白字"会被渲染成"白底灰字"，正好反了。
-    #
-    # 背景用中灰 #3a3a3a 而不是浅灰：浅灰底 + 白字在亮色终端上根本看不清，
-    # 白字只在中灰/深灰底上才读得出来。
-    "queue-item": "bg:#3a3a3a #ffffff noreverse",
-    "queue-item-index": "bg:#3a3a3a #ffffff bold noreverse",
-}
 
 
 class FanRenPrompt:
@@ -1046,10 +1016,8 @@ class FanRenPrompt:
                 parts.append(("class:status-gray", f"  {desc}"))
             if parts:
                 parts.append(("class:status-gray", ""))
-            for i, c in enumerate(sel.choices):
-                style = "class:status-cyan" if i == sel.index else "class:status-gray"
-                mark = "❯ " if i == sel.index else "  "
-                parts.append((style, f"{mark}{c.value} {c.label}"))
+            # 选项行统一走 render_choice_rows —— 选中样式的类名只有一处定义
+            parts.extend(render_choice_rows(sel.choices, sel.index))
             parts.append(("class:status-gray", "   ↑↓ 选择 · Enter 确认 · Esc 取消"))
             return FormattedText(parts)
 

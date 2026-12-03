@@ -101,11 +101,24 @@ class AppStateCoreMixin:
         # Master / Gatekeeper / Hermes
         from fr_cli.agent.master import MasterAgent
         self.master_agent = MasterAgent(self)
+        # 梦境整理 · 空闲看门狗：长时间无交互时自动整理长期记忆。
+        # 失败不影响启动 —— 看门狗只是锦上添花。
+        try:
+            self.master_agent.start_dream_idle_watcher()
+        except Exception:
+            pass
         self.agent_server = None
         from fr_cli.gatekeeper.manager import GatekeeperManager
         self.gatekeeper = GatekeeperManager()
         from fr_cli.agent.hermes import HermesEngine
         self.hermes = HermesEngine(state_provider=lambda: self)
+        # 梦境整理 · 每日凌晨定时：幂等创建自重排任务（跑完自动排到下一个凌晨）。
+        # 放在装配层而不是 HermesEngine.__init__ —— 引擎是通用组件，
+        # 「每天凌晨整理梦境」是本产品的功能，不该由通用组件擅自决定。
+        try:
+            self.hermes.ensure_daily_dream_task()
+        except Exception:
+            pass
 
         self._lock = threading.RLock()
         # v2.8.7+:消息列表专用锁。

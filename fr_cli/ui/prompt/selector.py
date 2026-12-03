@@ -35,10 +35,18 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
-#: 渲染用的样式类（与 ui/prompt/tui.py 的 _PROMPT_STYLE 对齐）
+from fr_cli.ui.prompt.styles import STYLE_SELECTED, STYLE_UNSELECTED  # noqa: F401 (re-export)
+
+#: 渲染用的样式类（与 ui/prompt/styles.py 的 PROMPT_STYLE 对齐）
+#
+# ⚠️ 这些是**自定义**类 —— prompt_toolkit 的默认样式表里没有它们，
+#    用了没传 style= 的 PromptSession 会**全部回落成默认前景色**
+#    （选中的和没选中的长得一模一样，只剩 ❯ 标记能区分）。
+#    所以样式表必须共用 ui/prompt/styles.py。
+#:
+# ⚠️ STYLE_SELECTED / STYLE_UNSELECTED **不在这里定义** —— 它们住在
+#    ui/prompt/styles.py（与样式表放在一起），这里只是转出去给老调用方用。
 STYLE_TITLE = "class:status-red"
-STYLE_SELECTED = "class:status-cyan"
-STYLE_UNSELECTED = "class:status-gray"
 STYLE_SEP = "class:status-sep"
 
 
@@ -54,6 +62,29 @@ class Choice:
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
         return f"Choice({self.value!r}, {self.label!r})"
+
+
+def render_choice_rows(choices: Sequence[Choice], index: int = 0) -> List[Tuple[str, str]]:
+    """把选项渲染成「每行一个选项」的 FormattedText 片段。
+
+    两条**多行**选择器路径（主会话弹窗 / bootstrap 独立会话）共用它 ——
+    选中样式只有这一处定义。渲染路径把类名写死的话，改类名时它会**静默
+    回落成默认前景色**，那正是「选中项没有颜色」那个 bug 的形态。
+
+    Args:
+        choices: 选项列表
+        index: 当前选中项下标
+
+    Returns:
+        list[(style, text)]: 可直接喂给 FormattedText 的片段列表
+    """
+    rows: List[Tuple[str, str]] = []
+    for i, c in enumerate(choices):
+        selected = (i == index)
+        style = STYLE_SELECTED if selected else STYLE_UNSELECTED
+        mark = "❯ " if selected else "  "
+        rows.append((style, f"{mark}{c.value} {c.label}"))
+    return rows
 
 
 class Selector:

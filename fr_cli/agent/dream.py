@@ -6,10 +6,14 @@ MasterAgent Dream 梦境模块 —— 空闲时的记忆整理
   - LLM 整理最近 N 条交互记忆 → 提炼关键经验/偏好/技能
   - 归档到长期记忆（~/.fr_cli/master/dream_log.md），供后续检索
 
-触发方式：
+触发方式（三条都真实可用）：
   1. 手动：`/dream` 命令
-  2. 自动：MasterAgent 检测到空闲超时后调用
-  3. 定时：Hermes 后台任务可设置每日凌晨自动 Dream
+  2. 空闲：空闲看门狗 —— 连续 ``master.idle_dream_minutes`` 分钟无交互后自动整理
+     （默认 30 分钟；0 = 关闭）。看门狗只在**没有任何交互在跑**时触发，
+     不会在用户正在对话的半途插进来抢 LLM。
+  3. 定时：Hermes 自重排任务 —— 每日 ``master.daily_dream_hour`` 点自动整理一次
+     （默认凌晨 3 点；``master.daily_dream_enabled`` = false 可关闭）。
+     跑完把 ``scheduled_at`` 拨到下一个凌晨、状态回 PENDING → 天然自重排。
 
 记忆层级：
   - 日志层：~/.fr_cli/master/memory.json（短期，按时间戳）
@@ -19,14 +23,45 @@ MasterAgent Dream 梦境模块 —— 空闲时的记忆整理
 import json
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Optional
 
 from fr_cli.conf import paths as _paths
 
 
+# 空闲触发：默认 30 分钟无交互后自动整理（0 = 关闭）
+DEFAULT_IDLE_DREAM_MINUTES = 30
+# 定时触发：默认每日凌晨 3 点
+DEFAULT_DAILY_DREAM_HOUR = 3
+
 # Dream 日志文件
 DREAM_LOG_FILE = lambda: _paths.MASTER_DIR / "dream_log.md"  # noqa
 DREAM_INDEX_FILE = lambda: _paths.MASTER_DIR / "dream_index.json"  # noqa
+
+
+def next_daily_timestamp(hour: int = DEFAULT_DAILY_DREAM_HOUR, now=None) -> float:
+    """算出下一个「每天 hour 点」的时间戳（本地时区）。
+
+    给 Hermes 的每日凌晨梦境整理任务做自重排用：跑完把 ``scheduled_at``
+    拨到这个值，状态回 PENDING —— 调度器自然会在下一个凌晨再叫醒它。
+
+    Args:
+        hour: 目标小时（0~23，越界会被夹紧）
+        now: 基准时间，默认取当前时间
+
+    Returns:
+        float: UNIX 时间戳
+    """
+    now = now or datetime.now()
+    try:
+        hour = int(hour)
+    except (TypeError, ValueError):
+        hour = DEFAULT_DAILY_DREAM_HOUR
+    hour = max(0, min(23, hour))
+    target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if target <= now:
+        target = target + timedelta(days=1)
+    return target.timestamp()
 
 
 def _ensure_master_dir():
@@ -126,48 +161,185 @@ DREAM_PROMPT_ZH = """你是核心的「梦中书」，负责在 MasterAgent 空�
 class DreamEngine:
     """梦境整理引擎"""
 
-    def __init__(self, client=None, model_name=None, lang="zh", selection_source=None):
+    def __init__(self, client=None, model_name=None, lang="zh", selection_source=None,
+                 state_provider=None):
         self.client = client
         self.model_name = model_name
         self.lang = lang
+        self.provider = None
         # 可选：选品数据源。提供后，每次 Dream 末尾会顺带跑一次 insight_extract
         # 提炼选品爆款规律，结果自动持久化到 ~/.fr_cli/master/insights/
         # 下次 MasterAgent 启动时，这份洞察会注入到 system prompt
         self.selection_source = selection_source
+        # 可选：AppState 提供者。给了它，每次执行前会重新读 client / model /
+        # lang —— 空闲看门狗与每日定时都是后台线程，用户中途 /model 换了模型后，
+        # 后台拿到的仍是启动时的旧模型，整理记忆该用当下生效的模型才对。
+        self._state_provider = state_provider
         self._lock = threading.Lock()
         self._last_interaction_at = None
         self._idle_thread = None
+        self._idle_stop = threading.Event()
+        # 活动计数：空闲看门狗只在没有任何交互在跑时才触发
+        self._activity_lock = threading.Lock()
+        self._active_interactions = 0
 
-    def start_idle_watcher(self, idle_minutes=30, on_dream=None):
+    # ---------- 与 AppState 同步 ----------
+
+    def _refresh_model(self):
+        """从 state 重新读取 client / model / lang / provider"""
+        if self._state_provider is None:
+            return
+        try:
+            state = self._state_provider()
+        except Exception:
+            return
+        if state is None:
+            return
+        client = getattr(state, "client", None)
+        if client is not None:
+            self.client = client
+        model_name = getattr(state, "model_name", None)
+        if model_name:
+            self.model_name = model_name
+        lang = getattr(state, "lang", None)
+        if lang:
+            self.lang = lang
+        provider = getattr(state, "provider", None)
+        if provider:
+            self.provider = provider
+
+    # ---------- 交互活跃度（空闲检测的真相源） ----------
+
+    def begin_interaction(self):
+        """标记一次交互开始。
+
+        空闲看门狗只在**没有任何交互在跑**时才触发 Dream —— 否则会在用户
+        正在对话的半途插进来抢 LLM，还会把半轮对话写进记忆档案。
+        """
+        with self._activity_lock:
+            self._active_interactions += 1
+            self._last_interaction_at = datetime.now()
+
+    def end_interaction(self):
+        """标记一次交互结束（顺带重置空闲计时）"""
+        with self._activity_lock:
+            if self._active_interactions > 0:
+                self._active_interactions -= 1
+            self._last_interaction_at = datetime.now()
+
+    def notify_interaction(self):
+        """仅重置空闲计时（不改变进行中的交互计数）"""
+        with self._activity_lock:
+            self._last_interaction_at = datetime.now()
+
+    def idle_status(self) -> dict:
+        """返回空闲看门狗状态（供 /dream status 展示）"""
+        with self._activity_lock:
+            last = self._last_interaction_at
+            active = self._active_interactions
+        idle_minutes = None
+        if last is not None:
+            idle_minutes = round((datetime.now() - last).total_seconds() / 60, 1)
+        return {
+            "watcher_alive": bool(self._idle_thread and self._idle_thread.is_alive()),
+            "last_interaction_at": last.isoformat() if last else None,
+            "idle_minutes": idle_minutes,
+            "active_interactions": active,
+        }
+
+    # ---------- 空闲看门狗 ----------
+
+    def auto_dream_allowed(self) -> bool:
+        """自动触发是否允许。
+
+        MasterAgent 被 ``/master off`` 关掉后，``memory.json`` 就**不再更新**了
+        —— 此时自动整理只是把同一批旧交互反复重写一遍，每 30 分钟烧一次
+        LLM，产出为零。所以 MasterAgent 停用时直接不触发。
+
+        手动 ``/dream`` 不受此限制 —— 用户显式要求就该照做。
+        """
+        if self._state_provider is None:
+            return True
+        try:
+            state = self._state_provider()
+        except Exception:
+            return True
+        master = getattr(state, "master_agent", None)
+        if master is None:
+            return True
+        try:
+            return bool(master.is_enabled())
+        except Exception:
+            return True
+
+    def start_idle_watcher(self, idle_minutes: int = DEFAULT_IDLE_DREAM_MINUTES,
+                           on_dream=None, check_interval: Optional[float] = None):
         """启动空闲监听线程：超过 idle_minutes 无交互时触发 Dream
 
         Args:
-            idle_minutes: 空闲分钟数（默认 30）
+            idle_minutes: 空闲分钟数（默认 30；<= 0 表示关闭）
             on_dream: Dream 完成后的回调（可选），参数为 dream_result dict
+            check_interval: 检查间隔秒数。默认按 idle_minutes 自适应：
+                30 分钟 → 60 秒一查；测试可用更小的 idle_minutes 缩短粒度。
+
+        Returns:
+            bool: 是否成功启动（已在运行 / idle_minutes<=0 时返回 False）
         """
+        if not idle_minutes or idle_minutes <= 0:
+            return False
         if self._idle_thread and self._idle_thread.is_alive():
-            return  # 已在运行
+            return False  # 已在运行
+        if check_interval is None:
+            check_interval = min(60.0, max(1.0, idle_minutes * 60))
+        self._idle_stop.clear()
 
         def _watcher():
-            self._last_interaction_at = datetime.now()
-            while True:
-                import time
-                time.sleep(60)  # 每分钟检查一次
-                if self._last_interaction_at is None:
+            # 启动即算「刚刚交互过」—— 否则进程刚起来就会立刻触发一次
+            self.notify_interaction()
+            while not self._idle_stop.wait(check_interval):
+                if self._idle_stop.is_set():
+                    break
+                with self._activity_lock:
+                    active = self._active_interactions
+                    last = self._last_interaction_at
+                if active > 0 or last is None:
+                    continue  # 有交互在跑 / 还没开始 —— 不打扰
+                elapsed = (datetime.now() - last).total_seconds() / 60
+                if elapsed < idle_minutes:
                     continue
-                elapsed = (datetime.now() - self._last_interaction_at).total_seconds() / 60
-                if elapsed >= idle_minutes:
+                # 触发前再确认一次：算 elapsed 的这几毫秒里，用户可能刚好开口了
+                with self._activity_lock:
+                    if self._active_interactions > 0:
+                        continue
+                # MasterAgent 停用 → 记忆不再更新，整理没有意义
+                if not self.auto_dream_allowed():
+                    continue
+                try:
+                    result = self.dream_now()
+                except Exception as e:
+                    result = {"skipped": True, "reason": f"异常: {e}"}
+                # 无论成功与否都重置计时 —— 否则失败时会每分钟重试一次
+                self.notify_interaction()
+                if on_dream:
                     try:
-                        result = self.dream_now()
-                        if on_dream:
-                            on_dream(result)
+                        on_dream(result)
                     except Exception:
                         pass
-                    # Dream 后重置计时
-                    self._last_interaction_at = datetime.now()
 
-        self._idle_thread = threading.Thread(target=_watcher, daemon=True)
+        self._idle_thread = threading.Thread(
+            target=_watcher, daemon=True, name="fr-cli-dream-idle"
+        )
         self._idle_thread.start()
+        return True
+
+    def stop_idle_watcher(self) -> bool:
+        """停止空闲看门狗线程"""
+        self._idle_stop.set()
+        thread = self._idle_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        self._idle_thread = None
+        return True
 
     def dream_now(self, lookback=20):
         """立即执行一次 Dream 整理（手动 / 自动都走这里）
@@ -175,6 +347,11 @@ class DreamEngine:
         Returns:
             dict: 梦境结果，结构与 DREAM_PROMPT 中的 JSON 一致
         """
+        self._refresh_model()
+        # 模型没配就没什么可整理的 —— 直接跳过，别去调 stream_cnt 让它
+        # 自己抛（后台看门狗触发时那会白等一轮重试）。
+        if not self.client or not self.model_name:
+            return {"skipped": True, "reason": "模型未配置"}
         with self._lock:
             interactions = _read_recent_interactions(limit=lookback)
             if len(interactions) < 3:
@@ -190,6 +367,7 @@ class DreamEngine:
                 raw, _, _, _ = stream_cnt(
                     self.client, self.model_name, messages, self.lang,
                     custom_prefix="", max_tokens=1024, silent=True,
+                    provider=self.provider,
                 )
             except Exception as e:
                 return {"skipped": True, "reason": f"LLM 调用失败: {e}"}

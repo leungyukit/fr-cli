@@ -16,6 +16,7 @@ MasterAgent ReAct 主循环 Mixin
 from datetime import datetime
 from pathlib import Path
 
+import functools
 import json
 
 from fr_cli.memory.context import extract_recent_turns, build_context_summary, save_context
@@ -31,6 +32,30 @@ from fr_cli.agent.master_storage import (
 
 # v2.8.7(UX)：单次任务内最多注入几轮转向指令（防无限循环）
 MAX_STEER_ROUNDS = 3
+
+
+def _dream_tracked(func):
+    """给 MasterAgent.handle 挂上「梦境空闲计时」的钩子。
+
+    空闲看门狗只在**没有任何交互在跑**时触发 Dream —— 否则会在用户
+    正在对话的半途插进来抢 LLM，还会把半轮对话写进长期记忆档案。
+
+    用装饰器包一层，而不是在函数体里手写 try/finally：handle() 有多个
+    提前 return 的分支，手写极容易漏掉其中一个，漏掉就会让交互计数
+    永远归不了零 —— 看门狗从此再也不触发。
+    """
+    @functools.wraps(func)
+    def wrapper(self, *args, **kwargs):
+        engine = getattr(self, "dream_engine", None)
+        if engine is not None:
+            engine.begin_interaction()
+        try:
+            return func(self, *args, **kwargs)
+        finally:
+            if engine is not None:
+                engine.end_interaction()
+
+    return wrapper
 
 
 class MasterAgentLoopMixin:
@@ -97,6 +122,7 @@ class MasterAgentLoopMixin:
 
     # ---------- 核心 ReAct 循环 ----------
 
+    @_dream_tracked
     def handle(self, user_input, context_messages=None, background=False, memory_hints=None):
         """
         处理用户输入的主入口。

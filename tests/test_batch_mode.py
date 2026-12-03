@@ -139,3 +139,43 @@ class TestBootstrapShowBanner:
                     MockState.return_value = MagicMock()
                     bootstrap(show_banner=False)
         mock_banner.assert_not_called()
+
+
+class TestBootstrapNonInteractive:
+    """批处理模式必须在**建 AppState 之前**就置位非交互标记。
+
+    置位太晚的话，引导阶段仍会试图问用户：
+      - 首次运行的模型向导会弹出来抢终端
+      - 梦境整理的空闲看门狗会在一次性进程里起后台线程（毫无意义）
+    """
+
+    def test_non_interactive_sets_env_before_state(self):
+        from fr_cli.repl.bootstrap import bootstrap
+        old = os.environ.pop("FR_CLI_NON_INTERACTIVE", None)
+        try:
+            with patch("fr_cli.repl.bootstrap.init_config") as mock_init:
+                mock_init.return_value = {"lang": "zh", "allowed_dirs": []}
+                with patch("fr_cli.repl.bootstrap.AppState") as MockState:
+                    MockState.return_value = MagicMock()
+                    bootstrap(show_banner=False, non_interactive=True)
+                    # AppState 构造那一刻环境变量必须已经是 1
+                    assert os.environ.get("FR_CLI_NON_INTERACTIVE") == "1"
+        finally:
+            os.environ.pop("FR_CLI_NON_INTERACTIVE", None)
+            if old is not None:
+                os.environ["FR_CLI_NON_INTERACTIVE"] = old
+
+    def test_interactive_keeps_env_clean(self):
+        from fr_cli.repl.bootstrap import bootstrap
+        old = os.environ.pop("FR_CLI_NON_INTERACTIVE", None)
+        try:
+            with patch("fr_cli.repl.bootstrap.init_config") as mock_init:
+                mock_init.return_value = {"lang": "zh", "allowed_dirs": []}
+                with patch("fr_cli.repl.bootstrap.AppState") as MockState:
+                    MockState.return_value = MagicMock()
+                    bootstrap(show_banner=False, non_interactive=False)
+                    assert "FR_CLI_NON_INTERACTIVE" not in os.environ
+        finally:
+            os.environ.pop("FR_CLI_NON_INTERACTIVE", None)
+            if old is not None:
+                os.environ["FR_CLI_NON_INTERACTIVE"] = old

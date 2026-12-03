@@ -228,7 +228,10 @@ def main():
     # 终端窗口 / 标签标题 —— 默认会显示前台进程名（"Python"），改成产品名
     _apply_terminal_title(batch_mode)
 
-    cfg, state = bootstrap(show_banner=not batch_mode and not args.quiet)
+    cfg, state = bootstrap(
+        show_banner=not batch_mode and not args.quiet,
+        non_interactive=batch_mode,
+    )
     if state is None:
         return 1
 

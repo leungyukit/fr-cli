@@ -17,7 +17,7 @@ _NEW_COMMANDS: List[Tuple[str, str, str]] = [
     ("/insight show / history / sources", "查看 / 历史 / 数据源", "[NEW]新功能"),
     ("/competitor_gaps", "竞品监控能力缺口扫描(dynamic_builder 主动扫领域)", "[NEW]新功能"),
     ("/competitor_gaps scan / show / add", "扫 / 看 / 推 review", "[NEW]新功能"),
-    ("/dream", "梦境整理(空闲时自动整理长期记忆)", "[NEW]新功能"),
+    ("/dream", "梦境整理(空闲/每日凌晨自动整理长期记忆)", "[NEW]新功能"),
     ("/mcp_*", "MCP 外部工具(连接外部工具)", "[NEW]新功能"),
 ]
 
@@ -33,7 +33,7 @@ _COMMAND_BRIEF: Dict[str, str] = {
     "/competitor_gaps show": "看最近报告",
     "/competitor_gaps add": "把指定缺口推到 /hermes review 队列",
     "/competitor_gaps model": "看能力模型",
-    "/dream": "立即跑一次梦境整理",
+    "/dream": "立即跑一次梦境整理(空闲看门狗 / 每日凌晨也会自动触发)",
     "/metrics": "运行指标 — 摘要 / JSON / Prometheus 文本",
     "/master": "MasterAgent 主控开关",
     "/model": "切换/配置模型",

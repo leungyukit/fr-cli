@@ -47,6 +47,11 @@ def _default_config():
             "max_steps": 8,          # 单次任务最大工具调用步数
             "max_repeat_calls": 3,  # 同一 tool+params 累计成功几次即判定死循环
             "step_retries": 1,      # 单步工具失败后的重试次数
+            # v2.8.15：空闲 N 分钟无交互后自动整理长期记忆（0 = 关闭）
+            "idle_dream_minutes": 30,
+            # v2.8.15：每日凌晨自动整理（Hermes 自重排任务）
+            "daily_dream_enabled": True,
+            "daily_dream_hour": 3,  # 0~23
         },
         # v3 新增：默认/备用模型（启动时优先用 default，default 不可用则降级到 backup）
         # 为空字符串表示"未设置"，启动时会进入向导引导配置
@@ -178,6 +183,15 @@ def load_config():
     for k, v in d.items():
         if k not in c and k not in ("provider", "model"):
             c[k] = v
+
+    # 嵌套命名空间补齐：上面那个循环只看**顶层** —— 老配置里已经有
+    # "master" 这个键时，新增的子键（如 dream 相关）不会被补上。
+    # 行为本来就一致（读取处一律 .get(key, 默认值)），但用户看不见也就改不了
+    # —— 补齐后它们会随下一次配置写入落到 config.json 里。
+    master_cfg = c.get("master")
+    if isinstance(master_cfg, dict):
+        for k, v in d["master"].items():
+            master_cfg.setdefault(k, v)
 
     return c
 

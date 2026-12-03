@@ -2248,8 +2248,40 @@ twine upload dist/*
 | 入口 | 行为 | 关键文件 |
 |---|---|---|
 | `/dream` | 立即执行一次梦境整理（LLM 提炼经验/偏好/最佳实践） | `agent/dream.py` `DreamEngine.dream_now` |
-| `/dream status` | 显示梦境统计 | `agent/dream.py` `get_dream_summary` |
-| 自动 | MasterAgent 空闲 30 分钟无新交互时触发 | `agent/dream.py` `DreamEngine.start_idle_watcher` |
+| `/dream search <关键词>` | 搜索长期记忆里的主题 | `agent/dream.py` `search_dream_memory` |
+| `/dream status` | 显示梦境统计 + 两条自动触发的当前状态 | `agent/dream.py` `get_dream_summary` |
+| 空闲自动 | 连续 `master.idle_dream_minutes` 分钟无交互后触发（默认 30，0=关闭） | `agent/dream.py` `DreamEngine.start_idle_watcher` |
+| 每日定时 | 每天 `master.daily_dream_hour` 点触发一次（默认凌晨 3 点） | `agent/hermes/engine_execution.py` `_execute_daily_dream` |
+
+配置（`~/.fr_cli/config.json` 的 `master` 命名空间）：
+
+```json
+{
+  "master": {
+    "idle_dream_minutes": 30,
+    "daily_dream_enabled": true,
+    "daily_dream_hour": 3
+  }
+}
+```
+
+**两条自动触发怎么实现的**（v2.8.15 补齐 —— 此前文件头声称有、代码里没有）：
+
+| 触发 | 实现 | 关键点 |
+|---|---|---|
+| 空闲看门狗 | `DreamEngine.start_idle_watcher` 起后台线程，按「最后一次交互」计时 | `notify_interaction()` / `begin_interaction()` / `end_interaction()` 三个方法才是空闲的真相源。**有交互在跑时不触发** —— 否则会在用户对话半途插进来抢 LLM，并把半轮对话写进档案。`MasterAgent.handle` 用装饰器 `_dream_tracked` 包住，保证异常路径也会归零 |
+| 每日定时 | 复用 **Hermes 自己的任务队列**（`task_type="daily_dream"`），跑完把 `scheduled_at` 拨到下一个凌晨、状态回 PENDING | 不另起线程：复用现成 scheduler、持久化、统计。任务在 **AppState 装配层**创建（`core/app_state_core.py`），不是 `HermesEngine.__init__` —— 引擎是通用组件，不该擅自决定产品行为 |
+
+**两条自动触发的共同前提**：
+
+| 条件 | 行为 | 理由 |
+|---|---|---|
+| MasterAgent 被 `/master off` 关掉 | **不触发**（`DreamEngine.auto_dream_allowed()`） | `memory.json` 不再更新 —— 整理只是把同一批旧交互反复重写，每 30 分钟烧一次 LLM 而产出为零。手动 `/dream` 不受此限 |
+| 批处理 / 无头环境 | 空闲看门狗**不启动** | 那里没有"用户在不在"这回事。批处理模式在 `bootstrap()` 里**建 AppState 之前**置位 `FR_CLI_NON_INTERACTIVE`（否则引导阶段仍会弹模型向导、抢终端） |
+| 用户手动 `/dream` | 不受上面两条限制 | 用户显式要求就该照做 |
+
+**手动与自动必须共用同一个 `DreamEngine` 实例**（`state.master_agent.dream_engine`）：
+`dream_index.json` 是「读-改-写」，两个实例并发写会互相覆盖，把对方刚提炼的主题丢掉。
 
 输出归档：
 - 长期索引：`~/.fr_cli/master/dream_index.json`（按主题、含频次）

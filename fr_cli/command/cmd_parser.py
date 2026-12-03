@@ -301,6 +301,18 @@ def parse_cmd_args(parts: List[str], tool: Dict[str, Any], deps: Any) -> Dict[st
         except (ValueError, IndexError):
             return {"code": arg1}
 
+    # 梦境整理
+    # /dream              → 立即整理
+    # /dream status       → 统计 + 自动触发状态
+    # /dream search <词>  → 搜索长期记忆主题
+    # 注意：查询词**不能**声明进 tool.params —— 注册表的 validate_params 会把
+    # 缺失的必填参数直接判错，那样 /dream 与 /dream status 都会挂。
+    if name == "dream":
+        action = arg1.lower()
+        if action == "search":
+            return {"action": "search", "query": " ".join(parts[2:]).strip()}
+        return {"action": action}
+
     # 通用:按 params 顺序赋值
     params_meta = tool.get("params") or {}
     if params_meta:

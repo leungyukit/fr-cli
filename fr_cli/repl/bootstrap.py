@@ -6,6 +6,7 @@
 - 同步 MANUAL.md 到工作空间
 - 打印启动画面
 """
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -315,14 +316,24 @@ def _autostart_background_services(state, cfg):
         print(f"  {DIM}[!] Gatekeeper 启动异常: {e}{RESET}")
 
 
-def bootstrap(show_banner: bool = True):
+def bootstrap(show_banner: bool = True, non_interactive: bool = False):
     """启动引导主入口：返回 (cfg, state)
 
     Args:
         show_banner: False 时跳过启动画面（用于批处理 / 非交互模式）
+        non_interactive: True 时整个进程按**非交互**对待（批处理模式）。
 
     ⚠️ 启动画面**不含角色形象** —— 韩立 ASCII 画像已彻底移除（v2.8.14）。
     """
+    # 批处理模式：整个进程都是非交互的 —— 必须在建 AppState **之前**置位。
+    # 否则引导阶段还会试图问用户：
+    #   - 首次运行的模型向导（init_config 看 batch_mode 决定要不要弹）
+    #   - 梦境整理的空闲看门狗（没有"用户在不在"这回事，后台线程抢 LLM
+    #     也毫无意义）
+    # 置位语义与 repl/batch.py 一致：用户自己设过就不覆盖。
+    if non_interactive and "FR_CLI_NON_INTERACTIVE" not in os.environ:
+        os.environ["FR_CLI_NON_INTERACTIVE"] = "1"
+
     # v3.0+:app.starting 事件
     try:
         from fr_cli.core.events import dispatch_event, V2Events
