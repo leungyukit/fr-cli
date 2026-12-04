@@ -4,6 +4,115 @@
 
 ## [Unreleased]
 
+## [2.8.15] - 2026-12-04
+
+### 修复
+
+- **方向键选择只能往下走，↑ 不会回到上一个**（用户反馈：「应该是可以通过向上选上一个，向下选下一个，而不是只能一直选下一个直到最后一个再重头开始选择」）
+
+  根因是一行取键名的代码：`event.key_sequence` 在 prompt_toolkit 3.0.52 里是
+  **KeyPress 实例的列表**，不是键名字符串。`key in ("up", "left")` 恒为 False
+  → **四个方向键全部被当成"下一个"**。
+
+  | 按键 | 修复前 | 修复后 |
+  |---|---|---|
+  | ↓ | 索引 1 | 索引 1 |
+  | ↑ | 索引 1（本该回绕到 2） | **索引 2** |
+  | ← | 索引 1 | **索引 2** |
+  | ↓ 后再 ↑ | 索引 2（本该回到 0） | **索引 0** |
+
+  同一个 bug 还波及**主输入框**：那里用 `key == "up"` 判断，同样恒为 False
+  → 四个方向键全落进最后的 else 分支 → 一律 `cursor_right()`。于是
+  **← 不往左走、↑↓ 永远翻不了历史**（v2.8.15 早先加的"↑ 调历史"从未生效）。
+
+  修法：新增 `ui/prompt/selector.py::key_name(event)` 作为**唯一**取键名入口
+  （这个版本的 `KeyPressEvent` 没有 `key` 属性、`KeyProcessor` 也没有 `.key`，
+  只能从 `key_sequence` 里的 KeyPress 取 —— `Keys` 是 str 子类）。
+
+  > 回归测试：`tests/test_selector_arrow_keys.py`（31 项）。
+  > 变异测试验证过：把 `key_name` 退回旧实现 → 15 条挂。
+  > pty 端到端直接驱动生产代码 `FanRenPrompt.select_choice` 验证 ↑↓←→ 与渲染。
+
+- **存量假阳性**：`tests/test_history_nav.py` 的假事件把 `key_sequence` 设成了
+  字符串 `"up"` —— 形状与真实 prompt_toolkit 不符，于是那些"↑ 接通了
+  `_history_move`"的用例一直是**假阳性**（真实 ↑ 根本没接上）。改成真实的
+  KeyPress 列表后，它们才真的在测东西。
+
+- **选项列表里的编号全部去掉，只留方向键一种交互**
+
+  交互形态只有"↑↓ + Enter"一种，摆一列 "❯ 1 QQ邮箱" 等于在暗示"还能敲编号"
+  —— 两套机制并存只会让用户猜。
+
+  | 位置 | 原来 | 现在 |
+  |---|---|---|
+  | `conf/wizard.py` 邮箱预设 | 键为 `"1"`~`"5"` | `qq` / `163` / `gmail` / `outlook` / `aliyun` |
+  | `conf/wizard.py` 云盘预设 | 键为 `"1"`~`"3"` | `aliyundrive` / `baidu` / `onedrive` |
+  | `conf/model_wizard.py::_choose_from_list` | 值 = 序号 | 值 = 条目自己的 id（模型名 / 厂商 id） |
+  | `conf/model_wizard.py` default/backup 三选一 | `"1"/"2"/"3"` | `default` / `backup` / `keep` |
+  | `conf/model_wizard.py` 打印的 provider / model 清单 | 带 `[1][2][3]` 编号 | 无编号 |
+  | `repl/commands/session.py::_pick_session` | 值 = 序号 | 值 = 会话名（同名自动去重） |
+  | `repl/commands/ocr.py` 厂商选择 | 值 = 序号 | 值 = 厂商 id |
+  | `repl/commands/config/model.py` 模型选择 | 值 = 序号 | 值 = `provider_id:model` |
+
+  渲染规则：**编号一律不显示**；多字符的内部值（id / 模型名）也不显示；
+  **只保留单个字母的快捷键**（安全确认的 Y/A/F/N —— 那是"一下就能敲"的答案键）。
+
+- **弹窗里敲入不匹配的内容不再静默确认高亮项**（安全边界）
+
+  此前用户在选择器里敲了任意内容再回车，若内容不匹配任何选项，会**落回高亮项**
+  —— 等于把用户的输入静默丢弃、替他确认了默认项（默认项常是"是"）。
+  现在**按取消处理**（fail-closed）。主会话弹窗与 bootstrap 独立会话两条路径
+  语义统一。
+
+### 新增
+
+- **dream 长期记忆的自动读回与提示词注入** —— 补齐 Agent 记忆更新闭环
+
+  dream 此前**只写不读**：整理出的长期记忆（用户偏好 / 最佳实践 / 改进建议 /
+  常见主题）只有人能用 `/dream search` 查到，**Agent 自己的 system prompt 里
+  从来没有这些内容** —— 等于给 Agent 建了个笔记本却从来不翻，记忆闭环断在
+  「写」这一侧。
+
+  | 环节 | 实现 |
+  |---|---|
+  | 写入 | `dream_now` 把最近一次提炼结果**结构化**存进索引的 `latest` 键（不去解析 Markdown） |
+  | 原子写 | `_save_dream_index` 走「同目录临时文件 + `os.replace()`」，临时名带进程号+线程号 |
+  | 注入 | `master_prompt_builder.py::_build_dream_section` → `[长期记忆]` 段 |
+  | 类型收敛 | `_as_dict()` / `_as_count()` 逐个收敛索引字段 —— 抛异常的后果不是报错，而是整段长期记忆**静默消失** |
+  | 文本净化 | `_one_line()` 把 LLM 产出压成一行（内嵌换行会破坏列表结构，也是注入面） |
+  | 预算 | 每分类 ≤ `dream_prompt_max_items` 条、单条 ≤ 83 字符、整段（含标题行）≤ 600 字符 |
+
+  配套：`read_master_config()` 收口 `master` 命名空间读取（三处重复实现合一）、
+  `cfg_flag()` 统一开关语义（`"false"` / `"0"` / `"off"` 都能关）。
+
+  > ⚠️ 实测 token 成本：最坏 351 字符 / 典型 190 字符
+  > （o200k ≈ 293 / 123 tokens，cl100k ≈ 436 / 166）—— 每轮都要背，预算卡得住。
+  > 回归测试：`tests/test_dream_prompt.py`（48 项）。
+
+### 改进
+
+- **方向键选中项用独立颜色**（`class:status-selected`，亮青加粗）
+
+  此前选中项与普通高亮语义混用（`status-cyan` 同时是状态栏模型名的普通高亮），
+  一处改动会波及别处。三条渲染路径（主会话工具栏 / 主会话弹窗 / bootstrap
+  独立会话）现在共用 `ui/prompt/styles.py` 的样式表与
+  `ui/prompt/selector.py::render_choice_rows`。
+
+  > 根因：bootstrap 独立会话裸开 `PromptSession()`（**没传 `style=`**）——
+  > prompt_toolkit 默认样式表里没有 `class:status-selected`，自定义类**全部
+  > 回落成默认前景色**，选中的和没选中的长得一模一样，只剩 ❯ 标记能区分。
+  > pty 实测：修复前输出里颜色序列为 0，修复后选中 `\x1b[0;96;1m`、未选中 `\x1b[0;90m`。
+
+- **dream 的两条自动触发真正落地**（此前 `dream.py` 声称有、实际从没跑过）
+
+  | 触发 | 实现 |
+  |---|---|
+  | 空闲看门狗 | `DreamEngine.start_idle_watcher` 真实空闲检测（活动计数 + 停止事件），有交互在跑时不触发 |
+  | 每日凌晨定时 | Hermes 任务队列 `task_type="daily_dream"`，跑完把 `scheduled_at` 拨到下一个凌晨、状态回 PENDING 自重排 |
+
+  空闲阈值 `master.idle_dream_minutes`（默认 30）、定时开关 `master.daily_dream_enabled`、
+  定时小时 `master.daily_dream_hour`（默认 3）。
+
 ## [2.8.14] - 2026-11-28
 
 ### 修复
