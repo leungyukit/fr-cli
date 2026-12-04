@@ -21,6 +21,7 @@ MasterAgent Dream 梦境模块 —— 空闲时的记忆整理
   - 长期层 JSON：~/.fr_cli/master/dream_index.json（按主题索引，便于检索）
 """
 import json
+import os
 import re
 import threading
 from datetime import datetime, timedelta
@@ -33,6 +34,44 @@ from fr_cli.conf import paths as _paths
 DEFAULT_IDLE_DREAM_MINUTES = 30
 # 定时触发：默认每日凌晨 3 点
 DEFAULT_DAILY_DREAM_HOUR = 3
+# 读回端：每个分类最多注入几条（控制 prompt 的 token 成本）
+DEFAULT_DREAM_PROMPT_MAX_ITEMS = 3
+# 读回端：整段的字符预算上限（兜底，防止最坏情况把 prompt 撑爆）
+DEFAULT_DREAM_PROMPT_MAX_CHARS = 600
+# 单条内容的长度上限 —— 超过这个长度多半是段落而不是"偏好/建议"
+_DREAM_ITEM_MAX_LEN = 80
+# 概览（一句话总结）的长度上限
+_DREAM_SUMMARY_MAX_LEN = 60
+# 正文至少要能装下几个字才值得注入 —— 装不下就整段不注入
+_DREAM_MIN_BODY_CHARS = 60
+
+# 长期记忆注入 prompt 时的段落标题
+_DREAM_SECTION_HEADERS = {
+    "zh": {
+        "title": "长期记忆",
+        "note": "（过往会话自动整理的结果，按重要度排序）",
+        "overview": "概览",
+        "prefs": "用户偏好",
+        "best": "最佳实践",
+        "avoid": "改进建议",
+        "themes": "常见主题",
+        "count_unit": "次",
+        "desc_sep": "：",
+        "theme_line": "{name}（{count} {unit}）{desc}",
+    },
+    "en": {
+        "title": "Long-term memory",
+        "note": "(auto-distilled from past sessions, ordered by importance)",
+        "overview": "Overview",
+        "prefs": "User preferences",
+        "best": "Best practices",
+        "avoid": "Improvements",
+        "themes": "Recurring topics",
+        "count_unit": "x",
+        "desc_sep": ": ",
+        "theme_line": "{name} ({count}{unit}){desc}",
+    },
+}
 
 # Dream 日志文件
 DREAM_LOG_FILE = lambda: _paths.MASTER_DIR / "dream_log.md"  # noqa
@@ -73,19 +112,50 @@ def _load_dream_index():
     _ensure_master_dir()
     idx_path = DREAM_INDEX_FILE()
     if not idx_path.exists():
-        return {"themes": {}, "last_dream": None, "total_dreams": 0}
+        return {"themes": {}, "last_dream": None, "total_dreams": 0, "latest": None}
     try:
-        return json.loads(idx_path.read_text(encoding="utf-8"))
+        idx = json.loads(idx_path.read_text(encoding="utf-8"))
     except Exception:
-        return {"themes": {}, "last_dream": None, "total_dreams": 0}
+        return {"themes": {}, "last_dream": None, "total_dreams": 0, "latest": None}
+    if not isinstance(idx, dict):
+        return {"themes": {}, "last_dream": None, "total_dreams": 0, "latest": None}
+    # 补齐后加的键 —— 老索引文件里没有，读的时候不能炸
+    idx.setdefault("themes", {})
+    idx.setdefault("last_dream", None)
+    idx.setdefault("total_dreams", 0)
+    idx.setdefault("latest", None)
+    return idx
 
 
 def _save_dream_index(idx):
+    """原子写长期记忆索引。
+
+    读回端（system prompt 组装）**每轮**都会读这个文件 —— 后台 dream 线程
+    写、正文线程读。不原子的话可能读到写了一半的 JSON，解析失败 → 长期
+    记忆整段从 prompt 里消失（而且是偶发的，很难查）。
+
+    走「同目录临时文件 + os.replace()」：同目录保证同一文件系统，replace
+    才是原子的。
+
+    临时文件名**必须唯一**（进程号 + 线程号）—— 固定名字的话，两个进程
+    同时写会踩同一个 .tmp：一个把对方写了一半的内容 replace 走，另一个
+    再 replace 就 FileNotFoundError，整次整理直接失败。
+    """
     _ensure_master_dir()
-    DREAM_INDEX_FILE().write_text(
-        json.dumps(idx, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    path = DREAM_INDEX_FILE()
+    payload = json.dumps(idx, ensure_ascii=False, indent=2)
+    tmp = path.with_name(
+        f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _append_dream_log(markdown_section):
@@ -156,6 +226,218 @@ DREAM_PROMPT_ZH = """你是核心的「梦中书」，负责在 MasterAgent 空�
 ```
 
 只输出 JSON，不要其他文字。"""
+
+
+def _one_line(text: str) -> str:
+    """把任意文本压成**一行**。
+
+    LLM 产出的字符串里可能有换行（JSON 字符串允许 ``"a\\nb"``）。这些内容
+    会原样进 system prompt —— 一条带换行的偏好会渲染成::
+
+        - 第一行
+        第二行
+
+    第二行没有列表前缀，看起来像上一条的续行，模型会把两行当成一条。
+
+    顺带一提：这也是一道**注入面** —— dream 的提炼结果直接进系统提示，
+    内容里的换行能伪造段落结构。压成一行就把这个口子关掉了。
+    """
+    return " ".join(text.split())
+
+
+def _clean_str_list(items, limit=20, max_len=200):
+    """清洗列表型字段：只留字符串、压成一行、去空串、截断、限量。
+
+    ``limit`` 默认 20 而不是 8 —— 写端限量不能比读端还狠，否则用户把
+    ``dream_prompt_max_items`` 调到 50 也读不出更多条（写的时候就被砍了）。
+    """
+    out = []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = _one_line(item)
+        if not text:
+            continue
+        if len(text) > max_len:
+            text = text[:max_len] + "…"
+        out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _build_latest_entry(dream_data, timestamp):
+    """把一次 Dream 的提炼结果整理成索引里的 ``latest`` 条目。
+
+    这是 dream 的**写入端**：把"用户偏好 / 最佳实践 / 改进建议 / 主题"
+    以结构化形式留在索引里，读回端才能直接拿来拼 prompt 段落 ——
+    不必去解析 dream_log.md 的 Markdown。
+    """
+    data = dream_data if isinstance(dream_data, dict) else {}
+    themes = []
+    for t in (data.get("themes") or []):
+        if not isinstance(t, dict):
+            continue
+        name = _one_line(str(t.get("name", "") or ""))
+        if not name:
+            continue
+        themes.append({
+            "name": name[:_DREAM_ITEM_MAX_LEN],
+            "description": _one_line(
+                str(t.get("description", "") or ""))[:200],
+            "frequency": _one_line(str(t.get("frequency", "") or "")),
+        })
+        if len(themes) >= 10:
+            break
+    return {
+        "saved_at": timestamp,
+        "summary": _one_line(str(data.get("summary", "") or ""))[:200],
+        "preferences": _clean_str_list(data.get("preferences")),
+        "best_practices": _clean_str_list(data.get("best_practices")),
+        "improvements": _clean_str_list(data.get("improvements")),
+        "themes": themes,
+    }
+
+
+def _as_dict(value) -> dict:
+    """把任意值收敛成 dict —— 索引文件里的字段类型不可信。"""
+    return value if isinstance(value, dict) else {}
+
+
+def _as_count(stat: dict) -> int:
+    """主题频次收敛成 int —— ``count`` 可能是字符串/None/浮点。"""
+    try:
+        return int(stat.get("count", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def build_dream_prompt_section(max_items=DEFAULT_DREAM_PROMPT_MAX_ITEMS, lang="zh",
+                               max_chars=DEFAULT_DREAM_PROMPT_MAX_CHARS) -> str:
+    """把长期梦境索引格式化成一段 system prompt 片段。
+
+    这是 dream 的**读回端** —— dream 写出来的长期记忆（用户偏好 / 最佳实践 /
+    改进建议 / 常见主题）如果不读回模型上下文，就等于给 Agent 建了个笔记本
+    却从来不翻：整理得再好，Agent 自己永远看不到，记忆闭环断在这里。
+
+    token 成本控制（这段是**每轮**都要背的）：
+      - 每个分类最多 ``max_items`` 条
+      - 单条最多 80 字（加上 ``- `` 前缀共 83 字符）—— 再长多半是段落
+        而不是"偏好/建议"
+      - **整段**（含标题行）不超过 ``max_chars`` 字符；超了从**价值最低**的
+        分类开始丢（偏好 > 最佳实践 > 改进建议 > 常见主题），偏好永远保留
+
+    索引文件里的字段类型**不可信**（可能被人手改过、也可能来自旧版本）：
+    这里逐个收敛 —— 类型不对就当没有，绝不抛异常。抛异常的后果不是"报错"，
+    而是调用方 ``_build_dream_section`` 把异常吞掉 → **长期记忆整段消失**，
+    而且是偶发的、很难查。
+
+    Args:
+        max_items: 每个分类最多注入几条（<=0 表示不注入）
+        lang: 段落标题语言
+        max_chars: 整段字符预算（**含标题行**）
+
+    Returns:
+        str: prompt 片段；没有可用长期记忆时返回空串
+    """
+    if not max_items or max_items <= 0:
+        return ""
+    try:
+        idx = _load_dream_index()
+    except Exception:
+        return ""
+    headers = _DREAM_SECTION_HEADERS.get(lang, _DREAM_SECTION_HEADERS["zh"])
+    latest = _as_dict(idx.get("latest"))
+
+    prefs = _clean_str_list(latest.get("preferences"), limit=max_items,
+                             max_len=_DREAM_ITEM_MAX_LEN)
+    best = _clean_str_list(latest.get("best_practices"), limit=max_items,
+                            max_len=_DREAM_ITEM_MAX_LEN)
+    avoid = _clean_str_list(latest.get("improvements"), limit=max_items,
+                            max_len=_DREAM_ITEM_MAX_LEN)
+
+    # 概览：dream 提炼出的"用户在做什么" —— 一句话，但比任何单条偏好都更
+    # 能帮模型定位上下文。存了就得用（否则就是白存）。
+    summary = _one_line(str(latest.get("summary", "") or ""))
+    if len(summary) > _DREAM_SUMMARY_MAX_LEN:
+        summary = summary[:_DREAM_SUMMARY_MAX_LEN] + "…"
+
+    # 最近一次整理的时间 —— 模型得知道这些偏好有多新，否则会把几个月前的
+    # 偏好当成当前指令照做。
+    saved_at = str(latest.get("saved_at", "") or "")[:10]
+
+    # 主题：按出现频次降序 —— 频次越高说明这个主题越贴近用户长期在做的事
+    themes_raw = _as_dict(idx.get("themes"))
+    # 最近一次整理出的主题（更新鲜的描述）—— 按名字索引，给主题行补描述
+    fresh_desc = {}
+    for t in latest.get("themes") or []:
+        if not isinstance(t, dict):
+            continue
+        n = _one_line(str(t.get("name", "") or ""))
+        d = _one_line(str(t.get("description", "") or ""))
+        if n and d:
+            fresh_desc[n] = d
+    ranked = []
+    for name, stat in themes_raw.items():
+        stat = _as_dict(stat)
+        ranked.append((_as_count(stat), _one_line(str(name)), stat))
+    ranked.sort(key=lambda x: -x[0])
+    theme_lines = []
+    for count, name, stat in ranked[:max_items]:
+        # 主题名也要限长 —— 否则一个超长名字能把其它分类整个挤掉
+        if len(name) > _DREAM_ITEM_MAX_LEN:
+            name = name[:_DREAM_ITEM_MAX_LEN] + "…"
+        descs = stat.get("descriptions")
+        descs = descs if isinstance(descs, list) else []
+        descs = [d for d in descs if isinstance(d, str) and d]
+        # 取**最新**的那条描述（descriptions 是追加的，最后一条才最新）
+        desc = fresh_desc.get(name) or (descs[-1] if descs else "")
+        desc = _one_line(desc)
+        if len(desc) > _DREAM_ITEM_MAX_LEN:
+            desc = desc[:_DREAM_ITEM_MAX_LEN] + "…"
+        desc = f"{headers['desc_sep']}{desc}" if desc else ""
+        theme_lines.append(headers["theme_line"].format(
+            name=name, count=count, unit=headers["count_unit"], desc=desc))
+
+    # 分组，**价值从高到低**排列 —— 预算不够时从末尾开始丢
+    groups = []
+    for key, lines in (("prefs", prefs), ("best", best),
+                       ("avoid", avoid), ("themes", theme_lines)):
+        if lines:
+            groups.append((key, ["- " + ln for ln in lines]))
+
+    def _size(gs):
+        return sum(len(headers[k] + ":\n" + "\n".join(ls)) + 2 for k, ls in gs)
+
+    # 标题行是固定开销 —— 正文预算要减掉它，整段才真的卡在 max_chars 内
+    head = f"\n[{headers['title']}]\n{headers['note']}\n\n"
+    overview_parts = []
+    if saved_at:
+        overview_parts.append(saved_at)
+    if summary:
+        overview_parts.append(summary)
+    overview = (f"{headers['overview']}: " + " · ".join(overview_parts) + "\n\n"
+                if overview_parts else "")
+    remaining = max_chars - len(head) - len(overview)
+
+    # 概览装不下就先丢概览 —— 它比单条偏好低价值，但比整段消失强
+    if remaining < _DREAM_MIN_BODY_CHARS and overview:
+        overview = ""
+        remaining = max_chars - len(head)
+
+    # 至少保留一组（最高价值的那个），否则整段就白读了
+    while len(groups) > 1 and _size(groups) > remaining:
+        groups.pop()
+
+    if not groups or remaining < _DREAM_MIN_BODY_CHARS:
+        return ""
+    body = "\n\n".join(headers[k] + ":\n" + "\n".join(ls) for k, ls in groups)
+    if len(body) > remaining:
+        # 极端情况：连最高价值那一组都超预算 —— 硬截断（保证整段不超）
+        body = body[:remaining - 1].rstrip() + "…"
+    return f"{head}{overview}{body}"
 
 
 class DreamEngine:
@@ -389,6 +671,9 @@ class DreamEngine:
 
             # 3. 写入长期记忆索引
             idx = _load_dream_index()
+            # 索引里的 themes 也可能是坏的（人手改过/旧版本）—— 收敛成 dict，
+            # 不然下面 .setdefault 直接 AttributeError，整次整理白跑
+            idx["themes"] = _as_dict(idx.get("themes"))
             now = datetime.now().isoformat()
             for theme in dream_data.get("themes", []):
                 if not isinstance(theme, dict):
@@ -397,14 +682,20 @@ class DreamEngine:
                 if not name:
                     continue
                 t = idx["themes"].setdefault(name, {"count": 0, "last_seen": None, "descriptions": []})
-                t["count"] += 1
+                t["count"] = _as_count(t) + 1
                 t["last_seen"] = now
                 desc = theme.get("description", "")
-                if desc and desc not in t["descriptions"]:
-                    t["descriptions"].append(desc)
-                    t["descriptions"] = t["descriptions"][-5:]  # 最多保留 5 条
+                if desc and desc not in t.get("descriptions", []):
+                    descs = t.get("descriptions")
+                    descs = descs if isinstance(descs, list) else []
+                    descs.append(desc)
+                    t["descriptions"] = descs[-5:]  # 最多保留 5 条
             idx["last_dream"] = now
             idx["total_dreams"] = idx.get("total_dreams", 0) + 1
+            # v2.8.15：把最近一次的提炼结果**结构化**存进索引。
+            # 读回端（build_dream_prompt_section）要的是结构化数据 ——
+            # 去解析 dream_log.md 的 Markdown 既脆又难控长度。
+            idx["latest"] = _build_latest_entry(dream_data, now)
             _save_dream_index(idx)
 
             # 4. 写入 Markdown 档案
@@ -506,13 +797,16 @@ def search_dream_memory(query, limit=5):
     idx = _load_dream_index()
     q = query.lower()
     results = []
-    for name, t in idx.get("themes", {}).items():
-        if q in name.lower() or any(q in d.lower() for d in t.get("descriptions", [])):
+    for name, t in _as_dict(idx.get("themes")).items():
+        t = _as_dict(t)
+        descs = t.get("descriptions")
+        descs = descs if isinstance(descs, list) else []
+        if q in name.lower() or any(q in d.lower() for d in descs if isinstance(d, str)):
             results.append({
                 "name": name,
-                "count": t.get("count", 0),
+                "count": _as_count(t),
                 "last_seen": t.get("last_seen"),
-                "descriptions": t.get("descriptions", []),
+                "descriptions": descs,
             })
     # 按 count 降序
     results.sort(key=lambda x: x["count"], reverse=True)
@@ -527,8 +821,8 @@ def get_dream_summary():
         "last_dream": idx.get("last_dream"),
         "top_themes": sorted(
             [
-                {"name": k, "count": v.get("count", 0)}
-                for k, v in idx.get("themes", {}).items()
+                {"name": k, "count": _as_count(_as_dict(v))}
+                for k, v in _as_dict(idx.get("themes")).items()
             ],
             key=lambda x: x["count"],
             reverse=True,

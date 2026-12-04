@@ -39,6 +39,7 @@ from fr_cli.agent.master_storage import (
     _load_json,
     _load_text,
     _save_json,
+    read_master_config,
 )
 
 # 旧式兼容：保留模块级 MASTER_DIR 引用，便于测试 monkeypatch.setattr(master, "MASTER_DIR", ...)
@@ -86,9 +87,7 @@ class MasterAgent(
 
     def _dream_config(self) -> dict:
         """读 master 命名空间配置（缺失或损坏时回落到空 dict）"""
-        cfg = getattr(self.state, "cfg", None) or {}
-        master_cfg = cfg.get("master") if isinstance(cfg, dict) else None
-        return master_cfg if isinstance(master_cfg, dict) else {}
+        return read_master_config(self.state)
 
     def dream_idle_minutes(self) -> float:
         """空闲多少分钟后自动整理长期记忆（0 = 关闭）

@@ -165,24 +165,20 @@ class HermesEngineExecutionMixin:
 
     def _dream_config(self) -> dict:
         """读 master 命名空间配置（缺失或损坏时返回空 dict）"""
+        from fr_cli.agent.master_storage import read_master_config
         try:
             state = self.state_provider()
         except Exception:
             return {}
         if state is None:
             return {}
-        cfg = getattr(state, "cfg", None) or {}
-        if not isinstance(cfg, dict):
-            return {}
-        master_cfg = cfg.get("master")
-        return master_cfg if isinstance(master_cfg, dict) else {}
+        return read_master_config(state)
 
     def _daily_dream_enabled(self) -> bool:
         """每日定时整理是否开启（master.daily_dream_enabled，默认开）"""
+        from fr_cli.agent.master_storage import cfg_flag
         raw = self._dream_config().get("daily_dream_enabled", True)
-        if isinstance(raw, str):
-            return raw.strip().lower() not in ("0", "false", "off", "no", "")
-        return bool(raw)
+        return cfg_flag(raw, default=True)
 
     def _daily_dream_hour(self) -> int:
         """每日定时整理的小时（master.daily_dream_hour，默认凌晨 3 点）"""

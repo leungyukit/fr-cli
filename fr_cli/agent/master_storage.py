@@ -100,6 +100,52 @@ _DEFAULT_EVOLUTION = {
 }
 
 
+def read_master_config(state) -> dict:
+    """从 AppState 读 ``master`` 命名空间的配置。
+
+    dream 的四个开关都在这个命名空间里（空闲阈值 / 定时开关 / 定时小时 /
+    读回开关与限量），而读它的地方有三处 —— MasterAgent、Hermes 引擎、
+    prompt 组装 mixin。**单一真相源**，别各写一份。
+
+    Args:
+        state: AppState（鸭子类型，只要带 ``cfg`` 就行）
+
+    Returns:
+        dict: master 命名空间的配置；缺失或损坏时返回空 dict
+    """
+    cfg = getattr(state, "cfg", None) or {}
+    if not isinstance(cfg, dict):
+        return {}
+    master_cfg = cfg.get("master")
+    if not isinstance(master_cfg, dict):
+        return {}
+    # 返回**副本** —— 调用方不该能顺手改掉 AppState 的配置
+    return dict(master_cfg)
+
+
+def cfg_flag(raw, default: bool = True) -> bool:
+    """把配置里的开关值收敛成 bool。
+
+    config.json 是人手写的 —— ``"dream_prompt_enabled": "false"`` 这种写法
+    很常见。只认 Python bool 的话，用户以为自己关掉了，实际还在注入。
+
+    语义与 Hermes 引擎的 ``daily_dream_enabled`` 保持一致：
+    字符串 ``0/false/off/no/``（忽略大小写、忽略首尾空白）都算「关」。
+
+    Args:
+        raw: 配置里的原始值
+        default: 值缺失时用哪个
+
+    Returns:
+        bool: 收敛后的开关值
+    """
+    if raw is None:
+        return default
+    if isinstance(raw, str):
+        return raw.strip().lower() not in ("0", "false", "off", "no", "")
+    return bool(raw)
+
+
 def _classify_error(error: str) -> str:
     """将错误信息归类为简单的错误类型，用于失败模式统计。"""
     if not error:

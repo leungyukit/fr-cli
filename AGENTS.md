@@ -2252,6 +2252,7 @@ twine upload dist/*
 | `/dream status` | 显示梦境统计 + 两条自动触发的当前状态 | `agent/dream.py` `get_dream_summary` |
 | 空闲自动 | 连续 `master.idle_dream_minutes` 分钟无交互后触发（默认 30，0=关闭） | `agent/dream.py` `DreamEngine.start_idle_watcher` |
 | 每日定时 | 每天 `master.daily_dream_hour` 点触发一次（默认凌晨 3 点） | `agent/hermes/engine_execution.py` `_execute_daily_dream` |
+| **读回** | 长期记忆自动注进 system prompt，Agent 自己看得见 | `agent/master_prompt_builder.py` `_build_dream_section` |
 
 配置（`~/.fr_cli/config.json` 的 `master` 命名空间）：
 
@@ -2260,7 +2261,9 @@ twine upload dist/*
   "master": {
     "idle_dream_minutes": 30,
     "daily_dream_enabled": true,
-    "daily_dream_hour": 3
+    "daily_dream_hour": 3,
+    "dream_prompt_enabled": true,
+    "dream_prompt_max_items": 3
   }
 }
 ```
@@ -2271,6 +2274,27 @@ twine upload dist/*
 |---|---|---|
 | 空闲看门狗 | `DreamEngine.start_idle_watcher` 起后台线程，按「最后一次交互」计时 | `notify_interaction()` / `begin_interaction()` / `end_interaction()` 三个方法才是空闲的真相源。**有交互在跑时不触发** —— 否则会在用户对话半途插进来抢 LLM，并把半轮对话写进档案。`MasterAgent.handle` 用装饰器 `_dream_tracked` 包住，保证异常路径也会归零 |
 | 每日定时 | 复用 **Hermes 自己的任务队列**（`task_type="daily_dream"`），跑完把 `scheduled_at` 拨到下一个凌晨、状态回 PENDING | 不另起线程：复用现成 scheduler、持久化、统计。任务在 **AppState 装配层**创建（`core/app_state_core.py`），不是 `HermesEngine.__init__` —— 引擎是通用组件，不该擅自决定产品行为 |
+
+**读回端：长期记忆必须回到模型上下文**（v2.8.15 补齐 —— 此前只写不读）
+
+dream 写出来的长期记忆（用户偏好 / 最佳实践 / 改进建议 / 常见主题）如果不读回
+system prompt，等于给 Agent 建了个笔记本却从来不翻：用户用 `/dream search` 能查到，
+**Agent 自己永远看不到** —— 记忆闭环断在「写」这一侧。
+
+| 环节 | 实现 | 关键点 |
+|---|---|---|
+| 写入 | `dream_now` 把最近一次提炼结果**结构化**存进 `dream_index.json` 的 `latest` 键 | 不去解析 `dream_log.md` 的 Markdown —— 既脆又难控长度。写端每类存 20 条（写端限量不能比读端还狠，否则用户把 `dream_prompt_max_items` 调到 50 也读不出更多条） |
+| 原子写 | `_save_dream_index` 走「同目录临时文件 + `os.replace()`」 | 读回端**每轮**都读这个文件（后台线程写、正文线程读）。不原子会偶发读到半截 JSON → 长期记忆整段消失。临时名**带进程号+线程号** —— 固定名字的话两个进程同时写会踩同一个 `.tmp` |
+| 注入 | `master_prompt_builder.py::_build_dream_section` → `[长期记忆]` 段 | 与 `_build_insights_section()` 同一形状；任何异常都被吞掉（长期记忆只是辅助），但**失败会写一行 Hermes 日志** —— 吞掉不等于无声无息，否则长期记忆 100% 失效都没人知道 |
+| 类型收敛 | `_as_dict()` / `_as_count()` 逐个收敛索引字段 | 索引文件是人写的、也可能是旧版本 —— `themes` 是字符串、`count` 是 `None` 都遇到过。**抛异常的后果不是"报错"，而是整段长期记忆静默消失**（调用方吞异常），所以读回端绝不能抛。同一条读路径上的 `/dream status`（`get_dream_summary`）与 `/dream search`（`search_dream_memory`）一并收敛 —— 它们读的是同一份索引 |
+| 文本净化 | `_one_line()` 把 LLM 产出压成一行 | dream 的提炼结果**原样进 system prompt** —— 内嵌换行会破坏 `- ` 列表结构（第二行看着像上一条的续行），顺带也是一道注入面。压成一行把口子关上 |
+| 预算 | 每分类 ≤ `dream_prompt_max_items` 条、单条 ≤ 83 字符（含 `- ` 前缀）、**整段**（含标题行）≤ 600 字符 | 这段**每轮**都要背，标题行也算 token。超预算时从**价值最低**的分类开始丢（偏好 > 最佳实践 > 改进建议 > 常见主题），偏好永远保留。实测最坏 351 字符 / 典型 190 字符（token 数随分词器而异：o200k ≈ 293 / 123，cl100k ≈ 436 / 166） |
+
+> ⚠️ **概览行不是装饰**：`latest["summary"]` 存了就得用 —— 存了不读等于白存。
+> 一句话说明"用户在做什么"，比任何单条偏好都更能把模型定位到上下文，
+> 而且只占 ~30 字符。后面还跟着 `latest["saved_at"]` 的日期 —— 模型得知道
+> 这些偏好有多新，否则会把几个月前的偏好当成当前指令照做。
+> 预算不够时**先丢概览**（它比单条偏好低价值，但比整段消失强）。
 
 **两条自动触发的共同前提**：
 
@@ -2284,7 +2308,7 @@ twine upload dist/*
 `dream_index.json` 是「读-改-写」，两个实例并发写会互相覆盖，把对方刚提炼的主题丢掉。
 
 输出归档：
-- 长期索引：`~/.fr_cli/master/dream_index.json`（按主题、含频次）
+- 长期索引：`~/.fr_cli/master/dream_index.json`（按主题、含频次 + `latest` 结构化条目）
 - 人类可读：`~/.fr_cli/master/dream_log.md`（Markdown 章节）
 
 ## Cron 表达式（v2.8+）

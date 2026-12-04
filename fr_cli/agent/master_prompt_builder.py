@@ -11,6 +11,8 @@ MasterAgent System Prompt 组装 Mixin
 from fr_cli.agent.master_storage import (
     _DEFAULT_PERSONA,
     _DEFAULT_SKILLS,
+    cfg_flag,
+    read_master_config,
 )
 
 
@@ -92,6 +94,11 @@ class MasterAgentPromptMixin:
         if insights_section:
             parts.append(insights_section)
 
+        # 长期梦境记忆(dream 的读回端)
+        dream_section = self._build_dream_section()
+        if dream_section:
+            parts.append(dream_section)
+
         # 自治模式提示
         try:
             mode = getattr(self.state.security, "autonomous_mode", "manual")
@@ -158,6 +165,80 @@ class MasterAgentPromptMixin:
             return "\n" + section
         except Exception:
             return ""
+
+    # ---------- 长期梦境记忆注入 ----------
+
+    def _build_dream_section(self):
+        """长期梦境记忆注入 —— dream 的**读回**端。
+
+        dream 写出的长期记忆（用户偏好 / 最佳实践 / 改进建议 / 常见主题）
+        必须读回 system prompt，否则 Agent 整理出来的经验只有**人**看得到
+        （``/dream search``），Agent 自己永远看不到 —— 记忆闭环就断在
+        「写」这一侧。
+
+        开关与限量都在 ``master`` 命名空间：
+          - ``dream_prompt_enabled``（默认开）—— 关掉就完全不注入
+          - ``dream_prompt_max_items``（默认 3）—— 每个分类最多注入几条，
+            控制每轮 prompt 的 token 成本
+
+        任何异常都被吞掉 —— 长期记忆只是辅助，不能影响主流程。
+        但**吞掉不等于无声无息**：失败会写一行 Hermes 日志，否则长期记忆
+        100% 失效都没人知道（代码注释里自己写着"偶发的、很难查"）。
+        """
+        try:
+            master_cfg = read_master_config(self.state)
+        except Exception as e:
+            self._log_dream_injection_error(f"read config: {e}")
+            master_cfg = {}
+        if not cfg_flag(master_cfg.get("dream_prompt_enabled", True)):
+            return ""
+        try:
+            from fr_cli.agent.dream import (
+                DEFAULT_DREAM_PROMPT_MAX_ITEMS,
+                build_dream_prompt_section,
+            )
+        except Exception as e:
+            self._log_dream_injection_error(f"import dream: {e}")
+            return ""
+        try:
+            max_items = int(master_cfg.get(
+                "dream_prompt_max_items", DEFAULT_DREAM_PROMPT_MAX_ITEMS))
+        except (TypeError, ValueError):
+            max_items = DEFAULT_DREAM_PROMPT_MAX_ITEMS
+        if max_items <= 0:
+            return ""
+        try:
+            return build_dream_prompt_section(
+                max_items=max_items,
+                lang=getattr(self.state, "lang", "zh"),
+            )
+        except Exception as e:
+            self._log_dream_injection_error(f"build section: {e}")
+            return ""
+
+    def _log_dream_injection_error(self, detail: str):
+        """长期记忆注入失败 —— 写一行 Hermes 日志（不往终端打印）。
+
+        后台线程往 REPL 终端 print 会和 prompt_toolkit 的渲染打架，
+        所以只落日志。
+        """
+        message = f"Dream prompt injection failed: {detail}"
+        try:
+            hermes = getattr(self.state, "hermes", None)
+            if hermes is not None:
+                hermes._log(message)
+                return
+        except Exception:
+            pass
+        try:
+            from datetime import datetime
+
+            from fr_cli.conf.paths import HERMES_DIR, HERMES_LOG_FILE
+            HERMES_DIR.mkdir(parents=True, exist_ok=True)
+            with open(HERMES_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.now().isoformat()}] {message}\n")
+        except Exception:
+            pass
 
     # ---------- 插件 / Agent 自动检测 ----------
 

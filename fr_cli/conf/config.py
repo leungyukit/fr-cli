@@ -52,6 +52,10 @@ def _default_config():
             # v2.8.15：每日凌晨自动整理（Hermes 自重排任务）
             "daily_dream_enabled": True,
             "daily_dream_hour": 3,  # 0~23
+            # v2.8.15：把 dream 的长期记忆**读回** system prompt ——
+            # 不读回来就等于给 Agent 建了个笔记本却从来不翻
+            "dream_prompt_enabled": True,
+            "dream_prompt_max_items": 3,  # 每个分类最多注入几条（控 token）
         },
         # v3 新增：默认/备用模型（启动时优先用 default，default 不可用则降级到 backup）
         # 为空字符串表示"未设置"，启动时会进入向导引导配置
