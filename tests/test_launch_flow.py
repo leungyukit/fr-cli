@@ -489,15 +489,17 @@ class TestModelWizard:
         cfg = load_config()
         assert cfg.get("default_provider", "") == ""
 
-        # 模拟选择(v2.8.15:选项步骤走统一方向键入口 ask_choice):
-        #   a. provider → "1"(zhipu) ；b. compat 跳过(zhipu 用原生 SDK)；
-        #   c. model → "1" ；d. baseUrl 走自由文本 input
-        with patch("fr_cli.conf.model_wizard.ask_choice", side_effect=["1", "1"]), \
+        # 模拟选择(v2.8.15:选项步骤走统一方向键入口 ask_choice；
+        # v2.8.15 起选项**值用有意义的 id 而不是编号**):
+        #   a. provider → "zhipu" ；b. compat 跳过(zhipu 用原生 SDK)；
+        #   c. model → "glm-4-flash" ；d. baseUrl 走自由文本 input
+        with patch("fr_cli.conf.model_wizard.ask_choice",
+                   side_effect=["zhipu", "glm-4-flash"]), \
              patch("builtins.input", side_effect=[""]):
             with patch("getpass.getpass", return_value="test-ds-key"):
                 cfg = run_model_wizard(cfg, mode="setup")
 
-        assert cfg["default_provider"] == "zhipu", f"expected zhipu (编号 1), got {cfg['default_provider']}"
+        assert cfg["default_provider"] == "zhipu", f"expected zhipu, got {cfg['default_provider']}"
         assert cfg["providers"]["zhipu"]["key"] == "test-ds-key"
         assert cfg["providers"]["zhipu"]["model"] == "glm-4-flash"
         assert cfg["model_wizard_skipped"] is True
@@ -516,17 +518,19 @@ class TestModelWizard:
         from fr_cli.conf.config import load_config
         from fr_cli.conf.model_wizard import run_model_wizard
 
-        # 先设置已有 default = zhipu,然后选 anthropic(编号 3,因 zhipu=1, zhipu-coding=2, anthropic=3) 作为新配置
+        # 先设置已有 default = zhipu,然后选 anthropic 作为新配置
         test_cfg.write_text(json.dumps({"version": 3, "default_provider": "zhipu", "providers": {}}),
                             encoding="utf-8")
         cfg = load_config()
         assert cfg["default_provider"] == "zhipu"
 
-        # 选择(v2.8.15:选项步骤统一走方向键入口 ask_choice,自由文本步骤仍走 input):
-        #   a. provider → "3"(anthropic) ；b. compat → "anthropic" ；
-        #   c. model → "1" ；d. baseUrl 走自由文本 input ；f. 设为 backup → "2"
+        # 选择(v2.8.15:选项步骤统一走方向键入口 ask_choice,自由文本步骤仍走 input；
+        # 选项值用有意义的 id 而不是编号):
+        #   a. provider → "anthropic" ；b. compat → "anthropic" ；
+        #   c. model → "claude-sonnet-4-5" ；d. baseUrl 走自由文本 input；
+        #   f. 设为 backup → "backup"
         with patch("fr_cli.conf.model_wizard.ask_choice",
-                   side_effect=["3", "anthropic", "1", "2"]), \
+                   side_effect=["anthropic", "anthropic", "claude-sonnet-4-5", "backup"]), \
              patch("builtins.input", side_effect=[""]):
             with patch("getpass.getpass", return_value="new-anthropic-key"):
                 cfg = run_model_wizard(cfg, mode="add")
@@ -550,11 +554,11 @@ class TestModelWizard:
         from fr_cli.conf.model_wizard import run_model_wizard
         cfg = {"version": 3, "default_provider": "zhipu", "providers": {"zhipu": {"key": "z", "model": "glm-4-flash"}}}
 
-        # 选择(v2.8.15:选项步骤统一走 ask_choice):
-        #   b. compat → "openai" ；c. model → "1" ；d. baseUrl 走 input ；
-        #   f. 已有 default(zhipu) → 设为 backup → "2"
+        # 选择(v2.8.15:选项步骤统一走 ask_choice；选项值用有意义的 id):
+        #   b. compat → "openai" ；c. model → "deepseek-chat" ；d. baseUrl 走 input ；
+        #   f. 已有 default(zhipu) → 设为 backup → "backup"
         with patch("fr_cli.conf.model_wizard.ask_choice",
-                   side_effect=["openai", "1", "2"]), \
+                   side_effect=["openai", "deepseek-chat", "backup"]), \
              patch("builtins.input", side_effect=[""]), \
              patch("getpass.getpass", return_value="test-key"):
             cfg = run_model_wizard(cfg, mode="add", preset_provider="deepseek")

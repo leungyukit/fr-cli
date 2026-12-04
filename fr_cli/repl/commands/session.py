@@ -34,16 +34,30 @@ def _pick_session(state, ss, prompt):
     """从会话列表里挑一个 —— 统一方向键选择（v2.8.15）。
 
     返回选中的下标（int）；用户取消 / 非交互环境返回 None。
+
+    ⚠️ 选项的**值**用会话名，不用序号 —— 值会直接显示在选择器里
+    （"❯ 0 会话名" 会让用户以为可以敲数字），而项目已统一为"只留方向键"。
     """
     from fr_cli.security.interactive import ask_choice
-    choices = [(str(i), s["name"]) for i, s in enumerate(ss)]
+    # 同名会话要能区分 —— 值重复会让回查下标串掉；
+    # 而选项列表**只显示标签**（value 是内部数据），所以标签也得去重。
+    used = set()
+    entries = []
+    for i, s in enumerate(ss):
+        name = str(s.get("name") or f"会话{i}")
+        label = name
+        while label in used:
+            label = f"{name} #{i}"
+        used.add(label)
+        entries.append((label, label, i))
+    choices = [(v, l) for v, l, _i in entries]
     value = ask_choice(prompt, choices, state=state, default_index=0)
     if value is None:
         return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+    for v, _label, idx in entries:
+        if v == value:
+            return idx
+    return None
 
 
 def _cmd_load(state, parts):

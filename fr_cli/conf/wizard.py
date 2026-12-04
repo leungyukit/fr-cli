@@ -30,12 +30,15 @@ def _confirm(text, default_yes=True, lang="zh"):
 
 
 # ── 邮件服务商预设 ──
+#
+# ⚠️ 键是**有意义的 id**，不是编号 —— 选项值会直接显示在选择器里
+# （"❯ 1 QQ邮箱" 会让用户以为可以敲数字），而项目已统一为"只留方向键"。
 MAIL_PRESETS = {
-    "1": {"name": "QQ邮箱 / Foxmail", "imap": "imap.qq.com", "smtp": "smtp.qq.com"},
-    "2": {"name": "163邮箱", "imap": "imap.163.com", "smtp": "smtp.163.com"},
-    "3": {"name": "Gmail", "imap": "imap.gmail.com", "smtp": "smtp.gmail.com"},
-    "4": {"name": "Outlook", "imap": "outlook.office365.com", "smtp": "smtp.office365.com"},
-    "5": {"name": "阿里云邮箱", "imap": "imap.aliyun.com", "smtp": "smtp.aliyun.com"},
+    "qq": {"name": "QQ邮箱 / Foxmail", "imap": "imap.qq.com", "smtp": "smtp.qq.com"},
+    "163": {"name": "163邮箱", "imap": "imap.163.com", "smtp": "smtp.163.com"},
+    "gmail": {"name": "Gmail", "imap": "imap.gmail.com", "smtp": "smtp.gmail.com"},
+    "outlook": {"name": "Outlook", "imap": "outlook.office365.com", "smtp": "smtp.office365.com"},
+    "aliyun": {"name": "阿里云邮箱", "imap": "imap.aliyun.com", "smtp": "smtp.aliyun.com"},
 }
 
 
@@ -51,9 +54,9 @@ def mail_wizard(cfg, lang="zh"):
     if not _confirm("启动配置向导?" if uf else "Launch setup wizard?", lang=lang):
         return False, cfg
 
-    # v2.8.15：编号选择 → 统一方向键选择器（选项值即原来的编号）
+    # v2.8.15：编号选择 → 统一方向键选择器（选项值是有意义的 id，不是编号）
     choices = [(k, v["name"]) for k, v in MAIL_PRESETS.items()]
-    choices.append(("6", "自定义" if uf else "Custom"))
+    choices.append(("custom", "自定义" if uf else "Custom"))
     choice = ask_choice(
         "选择邮箱服务商:" if uf else "Select mail provider:",
         choices,
@@ -106,9 +109,9 @@ def mail_wizard(cfg, lang="zh"):
 
 # ── 云盘类型预设 ──
 DISK_PRESETS = {
-    "1": {"name": "阿里云盘", "type": "aliyundrive"},
-    "2": {"name": "百度网盘", "type": "baidu"},
-    "3": {"name": "OneDrive", "type": "onedrive"},
+    "aliyundrive": {"name": "阿里云盘", "type": "aliyundrive"},
+    "baidu": {"name": "百度网盘", "type": "baidu"},
+    "onedrive": {"name": "OneDrive", "type": "onedrive"},
 }
 
 
@@ -124,7 +127,7 @@ def disk_wizard(cfg, lang="zh"):
     if not _confirm("启动配置向导?" if uf else "Launch setup wizard?", lang=lang):
         return False, cfg
 
-    # v2.8.15：编号选择 → 统一方向键选择器
+    # v2.8.15：编号选择 → 统一方向键选择器（选项值是有意义的 id，不是编号）
     choices = [(k, v["name"]) for k, v in DISK_PRESETS.items()]
     choice = ask_choice(
         "选择云盘类型:" if uf else "Select cloud type:",

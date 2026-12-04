@@ -81,13 +81,18 @@ def _cmd_model(state, parts):
 
         # v2.8.15:统一方向键选择 —— 列表末尾保留「手动输入模型名」项
         #（模型名是自由文本，不能靠方向键选出来）。
+        #
+        # ⚠️ 选项的**值**直接用 `provider_id:model`（update_model 认的格式），
+        # 不用序号 —— 值会直接显示在选择器里（"❯ 1 zhipu/glm-4" 会让用户
+        # 以为可以敲数字），而项目已统一为"只留方向键"。
         from fr_cli.security.interactive import ask_choice
         choices = []
-        for i, p in enumerate(providers, 1):
+        for p in providers:
             marker = " [当前]" if p["id"] == state.provider else ""
             has_key = _provider_has_key(state, p["id"])
             key_status = f"{GREEN}[已配置]{RESET}" if has_key else f"{RED}[未配置]{RESET}"
-            choices.append((str(i), f"{p['id']}/{p['default_model']} — {p['name']} {key_status}{marker}"))
+            value = f"{p['id']}:{p['default_model']}"
+            choices.append((value, f"{p['id']}/{p['default_model']} — {p['name']} {key_status}{marker}"))
         choices.append(("__custom__", "手动输入模型名…"))
 
         value = ask_choice(
@@ -110,7 +115,8 @@ def _cmd_model(state, parts):
         arg1 = value
 
     # ---------- 执行切换 ----------
-    # 支持按编号切换
+    # 命令行直接传编号（`/model 1`）仍支持；交互路径给的已经是
+    # `provider_id:model`，不走这段转换。
     if arg1.isdigit():
         idx = int(arg1) - 1
         if 0 <= idx < len(providers):

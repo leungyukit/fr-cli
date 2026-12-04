@@ -522,7 +522,12 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
         from prompt_toolkit.formatted_text import FormattedText
         from prompt_toolkit.key_binding import KeyBindings
         from prompt_toolkit.styles import Style
-        from fr_cli.ui.prompt.selector import Choice, Selector, render_choice_rows
+        from fr_cli.ui.prompt.selector import (
+            Choice,
+            Selector,
+            key_name,
+            render_choice_rows,
+        )
         from fr_cli.ui.prompt.styles import PROMPT_STYLE
     except Exception:
         return None
@@ -553,7 +558,14 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
     @kb.add("left")
     @kb.add("right")
     def _(event):
-        key = event.key_sequence
+        """↑↓（或 ←→）在选项间移动。
+
+        ⚠️ **必须用 :func:`ui.prompt.selector.key_name`** 取键名 ——
+        ``event.key_sequence`` 是 **KeyPress 实例的列表**（不是键名），
+        直接拿它比会恒为 False，于是**所有方向键都被当成"下一个"**：
+        按 ↑ 不会回到上一个，只会一直往下走到底再从头开始。
+        """
+        key = key_name(event)
         sel.move(-1 if key in ("up", "left") else 1)
         event.app.invalidate()
 
@@ -581,6 +593,15 @@ def _pick_standalone(title: str, choices, desc: str = "", default_index: int = 0
         return None
 
     if result is None or result == "__cancel__":
+        return None
+    # ⚠️ 键入的内容**不匹配任何选项**时不能落回高亮项 —— 那等于把用户的
+    # 输入静默丢弃、替他确认了默认项（默认项常是"是"）。**按取消处理**。
+    # 与主会话的 select_choice 保持同一套语义。
+    typed = (result or "").strip()
+    if typed:
+        for value, _label in opts:
+            if value.strip().lower() == typed.lower():
+                return value
         return None
     return sel.current_value
 

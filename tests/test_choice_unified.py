@@ -290,7 +290,8 @@ class TestPromptObjects:
 
             def prompt(self, text_func, **kw):
                 captured["parts"] = text_func()
-                return "y"   # 真正选中哪一项由 Selector 的 index 决定
+                # 直接回车（空输入）→ 确认当前高亮项，由 Selector 的 index 决定
+                return ""
 
         monkeypatch.setattr(prompt_toolkit, "PromptSession", _FakeSession)
         # _pick_standalone 要求 stdin / stdout 都是 TTY
@@ -309,6 +310,38 @@ class TestPromptObjects:
         assert "是否现在更新到 3.0.0？" in text, f"标题没渲染出来: {text!r}"
         assert "立即更新" in text
         assert "稍后再说" in text
+
+    def test_standalone_picker_honors_typed_answer(self, monkeypatch):
+        """独立选择器与主会话弹窗**同一套语义**。
+
+        用户敲了明确的选项值（"y"）→ 以键入为准，不看高亮项；
+        敲了不匹配的内容 → **取消**，绝不静默落回高亮项
+        （那等于替用户确认了默认项，默认项常是"是"）。
+        """
+        import prompt_toolkit
+
+        from fr_cli.security.interactive import _pick_standalone
+
+        def _run(typed):
+            class _FakeSession:
+                def __init__(self, *a, **kw):
+                    pass
+
+                def prompt(self, text_func, **kw):
+                    return typed
+
+            monkeypatch.setattr(prompt_toolkit, "PromptSession", _FakeSession)
+            monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+            monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+            monkeypatch.delenv("FR_CLI_NON_INTERACTIVE", raising=False)
+            return _pick_standalone(
+                "是否现在更新到 3.0.0？",
+                [("y", "立即更新"), ("n", "稍后再说")],
+                default_index=1,
+            )
+
+        assert _run("y") == "y", "键入的明确答案要优先于高亮项"
+        assert _run("乱敲的东西") is None, "不匹配的键入按取消处理"
 
     def test_fallback_select_choice_cancels_without_stdin(self, monkeypatch):
         """FallbackPrompt（无 TTY）→ 自动取消，不读 stdin"""

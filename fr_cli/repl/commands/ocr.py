@@ -139,10 +139,14 @@ def _cmd_ocr_config_setup(state):
     print(f"\n{DIM}第二步：选择要复用的全局厂商（可选）{RESET}")
     print(f"{DIM}选择厂商将自动复用其 API Key 与 Base URL；选择「自定义接口」则自行填写。{RESET}\n")
     # v2.8.15:统一方向键选择（此前是敲编号）
-    provider_choices = [("0", "自定义接口")]
-    for i, p in enumerate(providers, 1):
+    # ⚠️ 选项的**值**用厂商 id，不用序号 —— 值会直接显示在选择器里
+    # （"❯ 1 zhipu" 会让用户以为可以敲数字），而项目已统一为"只留方向键"。
+    provider_choices = [("__custom__", "自定义接口")]
+    provider_ids = []
+    for p in providers:
         marker = " （当前）" if p["id"] == state.provider else ""
-        provider_choices.append((str(i), f"{p['id']} — {p['name']}{marker}"))
+        provider_ids.append(p["id"])
+        provider_choices.append((p["id"], f"{p['id']} — {p['name']}{marker}"))
 
     choice = ask_choice(
         "选择要复用的厂商",
@@ -155,16 +159,11 @@ def _cmd_ocr_config_setup(state):
         return False
 
     provider = ""
-    if choice != "0":
-        try:
-            idx = int(choice)
-        except (TypeError, ValueError):
+    if choice != "__custom__":
+        if choice not in provider_ids:
             print(f"{RED}[x] 无效选择{RESET}")
             return False
-        if not (1 <= idx <= len(providers)):
-            print(f"{RED}[x] 编号超出范围{RESET}")
-            return False
-        provider = providers[idx - 1]["id"]
+        provider = choice
 
     # 第三步：输入模型名
     print(f"\n{DIM}第三步：输入 OCR Vision 模型名{RESET}")

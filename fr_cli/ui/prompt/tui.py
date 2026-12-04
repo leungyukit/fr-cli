@@ -29,7 +29,12 @@ except ImportError:
 
 from fr_cli.ui.prompt.completer import FanRenCompleter
 from fr_cli.ui.prompt.keys import SHIFT_ENTER, ensure_shift_enter
-from fr_cli.ui.prompt.selector import Choice, Selector, render_choice_rows
+from fr_cli.ui.prompt.selector import (
+    Choice,
+    Selector,
+    key_name,
+    render_choice_rows,
+)
 from fr_cli.ui.prompt.status import StatusState
 # prompt_toolkit 样式表 —— 住在 ui/prompt/styles.py，**主会话与独立选择器共用**。
 # ⚠️ 别把它挪回本模块：security/interactive.py::_pick_standalone 要用同一张表
@@ -296,8 +301,13 @@ class FanRenPrompt:
             此前这个位置毫无用处（单行输入上下移动没有效果），
             而"把上一条命令翻出来改"是高频需求。
             有输入内容时 ↑↓ 仍然只做光标移动，不抢输入。
+
+            ⚠️ **必须用 :func:`ui.prompt.selector.key_name`** 取键名 ——
+            ``event.key_sequence`` 是 **KeyPress 实例的列表**（不是键名），
+            直接拿它比会恒为 False，于是四个方向键全部落进最后的 else
+            分支 → 一律 ``cursor_right()``：← 不往左走、↑↓ 永远翻不了历史。
             """
-            key = event.key_sequence
+            key = key_name(event)
             delta = -1 if key in ("up", "left") else 1
             if self._move_pending_choice(delta):
                 return
@@ -1028,7 +1038,14 @@ class FanRenPrompt:
         @kb.add("left")
         @kb.add("right")
         def _(event):
-            key = event.key_sequence
+            """↑↓（或 ←→）在选项间移动。
+
+            ⚠️ **必须用 :func:`ui.prompt.selector.key_name`** 取键名 ——
+            ``event.key_sequence`` 是 **KeyPress 实例的列表**（不是键名），
+            直接拿它比会恒为 False，于是**所有方向键都被当成"下一个"**：
+            按 ↑ 不会回到上一个，只会一直往下走到底再从头开始。
+            """
+            key = key_name(event)
             sel.move(-1 if key in ("up", "left") else 1)
             event.app.invalidate()
 
@@ -1065,16 +1082,21 @@ class FanRenPrompt:
         if result is None or result == "__cancel__":
             return None
 
-        # ⚠️ 用户**键入**的答案要优先于高亮项。
+        # ⚠️ 用户**键入**的内容要优先于高亮项。
         # 在选择器里直接敲 "n" 回车，意图明确是"拒绝"；
         # 若一律落回高亮项（默认常是"是"）→ **用户的拒绝被静默丢弃、
         # 默认的放行被确认**（安全问题）。
-        # 交互主体仍然是方向键（敲字母只是"恰好输入了某个选项值"的兜底）。
+        #
+        # 但敲入的内容**不匹配任何选项**时，绝不能落回高亮项 —— 那等于把
+        # 用户的输入静默丢弃、替他确认了默认项。**按取消处理**（fail-closed）。
+        #
+        # 交互主体是方向键；键入只是"恰好输入了某个选项值"的兼容路径。
         typed = (result or "").strip()
         if typed:
             for value, _label in opts:
                 if value.strip().lower() == typed.lower():
                     return value
+            return None
         return sel.current_value
 
     def update_status(self, **kwargs):

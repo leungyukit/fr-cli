@@ -637,6 +637,27 @@ prompt_toolkit 占着（raw 模式）。安全确认若在后台线程直接 `in
 
 关键边界：
 
+- **↑/↓/←/→ 必须双向可用**（v2.8.15 修）。
+  ⚠️ 取键名**只能用** `ui/prompt/selector.py::key_name(event)` ——
+  prompt_toolkit 3.0.52 的 `KeyPressEvent` **没有** `key` 属性（老版本才有），
+  `KeyProcessor` 也没有 `.key`；唯一可靠的来源是 `event.key_sequence` 里的
+  KeyPress（`.key` 是 `Keys` 枚举，`str` 子类，值就是 "up"/"down"/…）。
+  **别直接拿 `event.key_sequence` 当字符串比** —— 它是 **KeyPress 实例的列表**，
+  `kp in ("up", "left")` 恒为 False，于是**四个方向键全部被当成"下一个"**：
+  按 ↑ 不会回到上一个，只会一路往下走到底再从头开始。
+  同一个 bug 还波及**主输入框**：那里用 `key == "up"` 判断，恒为 False →
+  四个方向键全落进最后的 else 分支 → 一律 `cursor_right()`，
+  于是 **← 不往左走、↑↓ 永远翻不了历史**。
+  实测（pty，3 个选项，生产代码）：修复前 `↑ → 索引 1`（本该回绕到 2）、
+  `↓再↑ → 索引 2`（本该回到 0）；修复后 `↑ → 2`、`↓再↑ → 0`，双向回绕。
+- **列表里不显示编号**（v2.8.15）。
+  交互只有"方向键 + Enter"一种，摆一列 "❯ 1 QQ邮箱" 等于在暗示
+  "还能敲编号" —— 两套机制并存只会让用户猜。所以：
+  - 选项的**值**用有意义的 id（`qq` / `mysql` / 模型名），不用序号；
+  - 渲染时**编号一律不显示**，多字符的值（内部数据）也不显示；
+  - **单个字母**的快捷键要显示（安全确认的 Y/A/F/N）—— 那是"一下就能敲"的答案键；
+  - 弹窗里敲入**不匹配任何选项**的内容 → 按**取消**处理（fail-closed），
+    绝不静默落回高亮项（那等于替用户确认了默认项，默认项常是"是"）。
 - **Esc / Ctrl+C / Ctrl+D 一律按取消处理**（fail-closed）。
   旧实现是**间接**兜底：选择器的键绑定里没有 `c-d`，靠 prompt_toolkit 的默认
   绑定让 Ctrl+D 抛 `EOFError`，再被 `except (EOFError, KeyboardInterrupt)`
@@ -663,7 +684,8 @@ prompt_toolkit 占着（raw 模式）。安全确认若在后台线程直接 `in
 - **同一 key 的多个绑定中最后注册的优先** —— Enter 绑定**不能**加 filter
   （filter 不满足时会导致"什么都不发生"），改为单绑定内分支处理。
 
-回归测试：`tests/test_choice_unified.py`、`tests/test_confirm_broker.py`。
+回归测试：`tests/test_choice_unified.py`、`tests/test_confirm_broker.py`、
+`tests/test_selector_arrow_keys.py`（方向键双向 + 列表不显示编号）。
 
 **v2.8.14 收口**：审计全仓后又找出 5 处漏网的，已一并迁完：
 

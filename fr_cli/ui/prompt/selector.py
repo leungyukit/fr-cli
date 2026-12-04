@@ -37,6 +37,13 @@ from typing import List, Optional, Sequence, Tuple
 
 from fr_cli.ui.prompt.styles import STYLE_SELECTED, STYLE_UNSELECTED  # noqa: F401 (re-export)
 
+__all__ = [
+    "Choice",
+    "Selector",
+    "render_choice_rows",
+    "key_name",
+]
+
 #: 渲染用的样式类（与 ui/prompt/styles.py 的 PROMPT_STYLE 对齐）
 #
 # ⚠️ 这些是**自定义**类 —— prompt_toolkit 的默认样式表里没有它们，
@@ -48,6 +55,39 @@ from fr_cli.ui.prompt.styles import STYLE_SELECTED, STYLE_UNSELECTED  # noqa: F4
 #    ui/prompt/styles.py（与样式表放在一起），这里只是转出去给老调用方用。
 STYLE_TITLE = "class:status-red"
 STYLE_SEP = "class:status-sep"
+
+
+def key_name(event) -> str:
+    """取按键的**键名**（"up" / "down" / "left" / "right"）。
+
+    ⚠️ **别直接拿 ``event.key_sequence`` 当字符串比** —— 它是
+    **KeyPress 实例的列表**（不是键名），``kp in ("up", "left")`` 恒为
+    False，于是**所有方向键都被当成"下一个"**：按 ↑ 不会回到上一个，
+    只会一直往下走到底再从头开始。
+
+    ⚠️ 也**不能**用 ``event.key`` —— prompt_toolkit 3.0.52 的
+    ``KeyPressEvent`` 根本没有这个属性（老版本才有），``KeyProcessor``
+    也没有 ``.key``。唯一可靠的来源是 ``event.key_sequence`` 里的
+    KeyPress：它的 ``.key`` 是 ``Keys`` 枚举，而 ``Keys`` 是 **str 子类**
+    （``Keys.Up == "up"`` 为 True）。
+
+    Args:
+        event: prompt_toolkit 的按键事件
+
+    Returns:
+        str: 键名；取不到时返回空串
+    """
+    try:
+        presses = event.key_sequence
+        if presses:
+            key = presses[-1].key
+            value = getattr(key, "value", None)
+            if isinstance(value, str):
+                return value
+            return str(key)
+    except Exception:
+        pass
+    return ""
 
 
 class Choice:
@@ -62,6 +102,29 @@ class Choice:
 
     def __repr__(self) -> str:  # pragma: no cover - 调试用
         return f"Choice({self.value!r}, {self.label!r})"
+
+
+def _visible_prefix(value: str) -> str:
+    """选项值要不要显示在标签前面。
+
+    交互形态只有"方向键 + Enter"一种，所以**编号绝不显示** ——
+    摆一列 "❯ 1 QQ邮箱" 等于在暗示"还能敲编号"，两套机制并存只会让用户猜。
+
+    但**单个字母**的选项值要显示：那是"一下就能敲出来"的快捷键
+    （安全确认的 Y/A/F/N 就是这类），藏起来反而丢信息。
+
+    多字符的值（``qq`` / ``mysql`` / 模型名）是**内部数据** ——
+    显示出来只是噪声（"❯ qq QQ邮箱"），编号更是误导，一律不显示。
+
+    Args:
+        value: 选项值
+
+    Returns:
+        str: 显示用的前缀（可能为空串）
+    """
+    v = (value or "").strip()
+    # ⚠️ 数字**不显示** —— 那正是"可以敲编号"的暗示，要消灭的就是它
+    return v if len(v) == 1 and v.isalpha() else ""
 
 
 def render_choice_rows(choices: Sequence[Choice], index: int = 0) -> List[Tuple[str, str]]:
@@ -83,7 +146,9 @@ def render_choice_rows(choices: Sequence[Choice], index: int = 0) -> List[Tuple[
         selected = (i == index)
         style = STYLE_SELECTED if selected else STYLE_UNSELECTED
         mark = "❯ " if selected else "  "
-        rows.append((style, f"{mark}{c.value} {c.label}"))
+        prefix = _visible_prefix(c.value)
+        text = f"{prefix} {c.label}" if prefix else c.label
+        rows.append((style, f"{mark}{text}"))
     return rows
 
 
@@ -163,7 +228,8 @@ class Selector:
             if i:
                 out.append((STYLE_SEP, "  "))
             selected = (i == self.index)
-            label = f"{c.value.upper()} {c.label}"
+            prefix = _visible_prefix(c.value)
+            label = f"{prefix.upper()} {c.label}" if prefix else c.label
             if selected:
                 out.append((STYLE_SELECTED, f"❯ {label}"))
             else:

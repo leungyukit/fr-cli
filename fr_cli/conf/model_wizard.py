@@ -82,16 +82,30 @@ def _choose_from_list(prompt, items, *, allow_back=True, allow_custom=False):
       - ↑↓ 移动 + Enter 确认 → 选中对应项(返回它的下标)
       - Esc / Ctrl+C / Ctrl+D → 取消(返回 None)
       - allow_custom=True 时列表末尾追加「自定义输入」项 → 返回 "custom"
-    """
-    labels = []
-    for i, it in enumerate(items, 1):
-        if isinstance(it, dict):
-            label = it.get("name") or it.get("id") or f"#{i}"
-        else:
-            label = (it[1] if len(it) > 1 else it[0]) if isinstance(it, (list, tuple)) else str(it)
-        labels.append((str(i), label))
 
-    choices = list(labels)
+    ⚠️ 选项的**值**用条目自己的 id（模型名/供应商 id），**不用序号** ——
+    值会直接显示在选择器里（"❯ 1 gpt-4o" 会让用户以为可以敲数字），
+    而项目已统一为"只留方向键"。
+    """
+    entries = []          # (value, label, index)
+    used = {"custom"}     # 「自定义」是保留值，条目不能撞上
+    for i, it in enumerate(items):
+        if isinstance(it, dict):
+            label = it.get("name") or it.get("id") or f"#{i + 1}"
+            raw = it.get("id") or it.get("name") or ""
+        elif isinstance(it, (list, tuple)) and it:
+            label = it[1] if len(it) > 1 else it[0]
+            raw = it[0]
+        else:
+            label = str(it)
+            raw = str(it)
+        value = str(raw).strip() or f"#{i + 1}"
+        while value in used:      # 值必须唯一 —— 否则回查下标会串
+            value = f"{value}#{i + 1}"
+        used.add(value)
+        entries.append((value, str(label), i))
+
+    choices = [(v, l) for v, l, _i in entries]
     if allow_custom:
         choices.append(("custom", "自定义输入"))
 
@@ -101,12 +115,9 @@ def _choose_from_list(prompt, items, *, allow_back=True, allow_custom=False):
         return None
     if value == "custom":
         return "custom"
-    try:
-        idx = int(value) - 1
-    except (TypeError, ValueError):
-        return None
-    if 0 <= idx < len(items):
-        return idx
+    for v, _label, idx in entries:
+        if v == value:
+            return idx
     print(f"{RED}[x] 无效选择{RESET}")
     return None
 
@@ -150,13 +161,15 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
             ],
         )
         # 列出来源:已配置的优先
+        # ⚠️ **不打印编号** —— 交互已经是"方向键 + Enter"，摆一列 [1][2][3]
+        # 等于在暗示"还能敲编号"，两套机制并存只会让用户猜。
         providers_cfg = cfg.setdefault("providers", {})
-        for i, p in enumerate(providers, 1):
+        for p in providers:
             info = get_provider_info(p["id"])
             default_model = (info.get("default_model") or "?") if info else "?"
             marker = f"{GREEN}✓{RESET}" if p["id"] in providers_cfg else f"{DIM}·{RESET}"
             compat = (info.get("compat") or "?") if info else "?"
-            print(f"  {marker} [{CYAN}{i:>2}{RESET}] {p['id']:<22} {DIM}{_pad(p['name'], 14)} 默认:{default_model:<24} compat:{compat}{RESET}")
+            print(f"  {marker} {p['id']:<22} {DIM}{_pad(p['name'], 14)} 默认:{default_model:<24} compat:{compat}{RESET}")
 
         idx = _choose_from_list("选择供应商", providers, allow_back=False)
         if idx is None:
@@ -212,9 +225,11 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
         ],
     )
     if models:
-        for i, m in enumerate(models, 1):
+        for m in models:
             marker = f" {YELLOW}★ 默认{RESET}" if m == default_model else ""
-            print(f"  [{CYAN}{i:>2}{RESET}] {m}{marker}")
+            # ⚠️ **不打印编号** —— 交互已经是"方向键 + Enter"，编号会诱导
+            # 用户去敲数字（两套机制并存只会让用户猜）。
+            print(f"  {m}{marker}")
     print(f"  {DIM}末项：自定义输入模型名{RESET}")
 
     idx = _choose_from_list("选择模型", models, allow_back=False, allow_custom=True)
@@ -316,23 +331,25 @@ def run_model_wizard(cfg: dict, *, mode: str = "setup", preset_provider: str = N
             # 已有 default,询问是否覆盖
             print()
             # v2.8.15:统一方向键选择（此前是敲 1/2/3）
+            # 选项值用**有意义的 id**，不用编号 —— 编号会显示在选择器里，
+            # 让用户以为还能敲数字（项目已统一为"只留方向键"）。
             pick = ask_choice(
                 "设为 default / backup / 仅保存？",
                 [
-                    ("1", f"设为 default（覆盖当前 default={existing_default}）"),
-                    ("2", f"设为 backup（覆盖当前 backup={existing_backup or '(空)'}）"),
-                    ("3", "仅保存配置,不修改 default/backup"),
+                    ("default", f"设为 default（覆盖当前 default={existing_default}）"),
+                    ("backup", f"设为 backup（覆盖当前 backup={existing_backup or '(空)'}）"),
+                    ("keep", "仅保存配置,不修改 default/backup"),
                 ],
                 default_index=1,
             )
-            if pick == "1":
+            if pick == "default":
                 cfg["default_provider"] = provider_id
                 cfg["provider"] = provider_id
                 cfg["model"] = target_model
                 print(f"{GREEN}[OK] 已设为默认模型: [{provider_id}] {target_model}{RESET}")
-            elif pick == "3":
+            elif pick == "keep":
                 print(f"{DIM}已保存配置,不修改 default/backup{RESET}")
-            elif pick == "2":
+            elif pick == "backup":
                 cfg["backup_provider"] = provider_id
                 print(f"{GREEN}[OK] 已设为备用模型: [{provider_id}] {target_model}{RESET}")
             else:

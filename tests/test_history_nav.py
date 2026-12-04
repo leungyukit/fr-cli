@@ -200,11 +200,24 @@ class TestBrowsingState:
 
 
 class _FakeEvent:
-    """够用的 KeyPressEvent 桩"""
+    """够用的 KeyPressEvent 桩。
+
+    ⚠️ ``key_sequence`` 必须是 **KeyPress 实例的列表**（prompt_toolkit 3.0.52
+    的真实形状），不是键名字符串 —— 之前这里塞的是字符串，于是
+    ``key == "up"`` 恒为 True，用例一直是**假阳性**：真实事件里 ↑ 根本
+    进不了历史分支（四个方向键全部落进 else → 一律 cursor_right()）。
+    键名要走 :func:`ui.prompt.selector.key_name` 取。
+    """
 
     def __init__(self, buffer, key):
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+        from prompt_toolkit.keys import Keys
+
         self.current_buffer = buffer
-        self.key_sequence = key
+        keys_enum = getattr(Keys, key.capitalize(), None)
+        if keys_enum is None:
+            raise AssertionError(f"未知键名: {key}")
+        self.key_sequence = [KeyPress(keys_enum)]
         self.app = None
 
 
